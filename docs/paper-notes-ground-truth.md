@@ -501,3 +501,19 @@ the libc6-dev 2.39-0ubuntu8.12 upgrade (2026-11-13) left newer /usr/include head
 commands, same runtime libc as K3. K5's client therefore differs from the K1-K3 client (linked 2026-11-10) only by
 the glibc patch-release headers it was compiled against; the old client binary cannot be rebuilt bit-identically.
 Disclose when K5 is compared with K1-K3 reference cells. Details: reports/k5-start/K5-START.md section 8.
+
+## 19 Rules changed after results were seen (one list; user 2026-11-21: both versions stay reported)
+
+Spec v1.2 (docs/ground-truth-and-scoring-spec-v1.2.md, section 0.2) fixes roles before results; these changes were
+made later. Each: date, old rule, new rule, reason, effect in numbers. Deviation report:
+reports/scoring-audit-2026-11-19/spec-v1.2-deviations.md.
+
+| # | date (decided) | old rule | new rule | reason | effect |
+|---|---|---|---|---|---|
+| 1 | 2026-11-19 / 20 (user D1) | GT-L matching window [t_on - 1 s, min(t_end, t_on + 10 s)] (gt_score.py) | headline window [t_on - 1 s, min(t_end, t_on + 2 s)] (gt_score_v2.py); 10 s alongside | a start up to 10 s late counted as a detection | v3 blocks per AQM x seed: onset R -0.007 to -0.010 (codel), P and FA unchanged by construction (reports/scoring-audit-2026-11-19/d1-report.md); 546-run 10 s row: to be added with the reporting additions (TODO 44) |
+| 2 | 2026-11-21 (user, metric roles) | headline recall = GT-H episodes with an alarm in [t0 - W, t1 + d_obs + W] (spec 6.4; gtq_score recall_gth600) | headline recall = alarm on at the GT-H 600 ms harm onset t_harm | the instant that matters to the player | 546 runs: on at harm 0.992; spec value on the same runs: with TODO 44 |
+| 3 | 2026-11-17 | NPR STEP 0b condition 3 on the strict-hot label | gtq_score-based false inclusion | strict-hot mislabels short real congestion | section 12 |
+| 4 | 2026-11-18 | event formation by the pre-set rule (E3) | E1-0.5 | E3 mixes leaves | section 13 |
+| 5 | 2026-11-18 | NPR pair-precision condition 0.93 | 0.90 | after the v3 table | section 14 |
+| 6 | 2026-11-20 (user, disclosed with the factor table) | in scope d <= 10 s (scope decision 2026-11-20 morning) | duration free, u <= 1.3; "always congested together" runs out of the main tests (limitation) | factor table: low scores come from parallel leaves congested together, not from duration | reports/scope-2026-11-20/a4-scope.md, factor-reading.md |
+| - | 2026-11-21 (not a rule) | step B shifted-alarm baseline seeded with Python hash() (not repeatable) | crc32 seed, all step B baseline rows regenerated | reproducibility | old vs new numbers: reports/scoring-audit-2026-11-19/stepb-report.md vs stepb-report-hashseed-2026-11-21.md |
