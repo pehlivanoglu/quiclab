@@ -4,8 +4,8 @@
     python3 reports/batch_guard.py auto --session ID --what TEXT --cores N --expect HH:MM -- <command ...>
 
 - Campaign: "auto" follows the campaign whose run.log changed last under .runs/ (K2 -> K3 -> ...).
-- CPU budget: at most MAX_CORES cores in total across sessions while a campaign runs (2026-11-18: 4, 2 per
-  session). Before starting, the guard waits while the other entries in quiclab/.batch-slot plus N exceed it.
+- CPU budget: at most MAX_CORES cores in total across sessions (2026-11-21, user: every core but 2; a running
+  simulation batch keeps the cores it declared, which count in the total; was 4 from 2026-11-18). Before starting, the guard waits while the other entries in quiclab/.batch-slot plus N exceed it.
   It adds its own line (session, what, cores, start, expected end, state) and removes it when the batch ends.
 - Weak-spot blocks: every POLL_S seconds the guard reads the run in progress (the last "quiclab run_id="); while it
   matches WEAK, the batch's process group gets SIGSTOP (state "paused"), otherwise SIGCONT.
@@ -17,6 +17,10 @@
   cell's earlier seeds without batch overlap (else of the nearest cells of the block); below PREDICT_IDLE no batch
   runs during that run at all (state "paused"). Each decision is logged to quiclab/.batch-backoff.log. Every state
   change of every guard is appended to quiclab/.batch-history.log, which is how "without batch overlap" is known.
+- No batch during any run (user, 2026-11-20, replaces the selective rules above while NO_BATCH_DURING_RUNS is True):
+  while a campaign run is in progress the batch is paused, whatever the cell; it runs only between runs and after the
+  campaign. `batch_guard.py busy` prints the run in progress and exits 1 if there is one (0 if none), so light reads
+  started by hand can check first.
 Only the batch the guard started is signalled; the campaign is never touched.
 """
 import argparse
@@ -31,7 +35,7 @@ import time
 from pathlib import Path
 
 POLL_S = 5
-MAX_CORES = 4                 # user, 2026-11-18 (was 2): total while a campaign runs, 2 per session
+MAX_CORES = (os.cpu_count() or 4) - 2   # user, 2026-11-21: total over sessions = all cores but 2 (was 4, 2026-11-18)
 BACKOFF_IDLE = 0.6            # user, 2026-11-18 (0.5 -> 0.6 after K3 L2 x80 codel r2 lost tracer events)
 BACKOFF_CORES = 2
 BACKOFF_WINDOW_S = 60
@@ -39,13 +43,15 @@ BACKOFF_WINDOW_S = 60
 WEAK = re.compile(r"-(T2|T3)-|smild|sdense|rrevasym|sjoin|hjoin|-pie-|-fq_codel-|-cake-|jit\d"
                   r"|-M-|-I1-|-C1-calm-copa|-C1-sburst-copa|-L7-|-S1-|-S2-|-A1-"
                   r"|-GATE-calm-(base|split4l)-(bbr|copa)-|-GATE-sburst-adapt-"   # K5 gate (adaptation check)
-                  r"|-L2-fbcross-x80-codel-|-L11-spause-")                        # re-run list (T2 jit5: jit\d)
+                  r"|-L2-fbcross-x80-codel-|-L11-spause-"                         # re-run list (T2 jit5: jit\d)
+                  r"|-G1-hhier-(bbr|copa)-b1000-on-red-|-G2-hhier-copa-b1000-off-red-")   # K5 re-runs (2026-11-20)
 ROOT = Path(__file__).resolve().parents[1]
 SLOT = Path(os.environ.get("BATCH_SLOT", ROOT / ".batch-slot"))          # env: tests only
 RUNS = Path(os.environ.get("BATCH_RUNS", ROOT / ".runs"))                # env: tests only
 BACKOFF_LOG = Path(os.environ.get("BATCH_BACKOFF_LOG", ROOT / ".batch-backoff.log"))
 HISTORY = Path(os.environ.get("BATCH_HISTORY", ROOT / ".batch-history.log"))   # when each guard's batch ran
 PREDICT_IDLE = 0.70           # user, 2026-11-18: proactive rule (no batch during a run whose cell ran below this)
+NO_BATCH_DURING_RUNS = True   # user, 2026-11-20: no batch at all while any campaign run is in progress
 
 
 def campaign_dir(camp) -> Path | None:
@@ -213,7 +219,15 @@ def _log(msg: str) -> None:
         pass
 
 
+def cmd_busy(camp="auto") -> int:
+    run = current(camp)
+    print(run or "none")
+    return 1 if run else 0
+
+
 def main(argv):
+    if argv[:1] == ["busy"]:
+        return cmd_busy(argv[1] if len(argv) > 1 else "auto")
     i = argv.index("--")
     ap = argparse.ArgumentParser()
     ap.add_argument("campaign")
@@ -291,7 +305,7 @@ def main(argv):
                     _log(f"proactive: no batch during {run}: predicted CPU idle {v:.3f} < {PREDICT_IDLE} ({basis}) "
                          f"[{a.session}: {a.what}]")
             pv = predicted.get(run, (None, ""))[0]
-            if WEAK.search(run + "-") or (pv is not None and pv < PREDICT_IDLE):
+            if (NO_BATCH_DURING_RUNS and run) or WEAK.search(run + "-") or (pv is not None and pv < PREDICT_IDLE):
                 want = "paused"
             else:
                 want = "backoff" if backoff_run is not None and my_backoff_turn() else "running"
