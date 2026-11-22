@@ -36,18 +36,23 @@ from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # reports/ (runpath)
+from runpath import campaign_dir, resolve, run_dir  # noqa: E402,F401  (quiclab first, then the external disk)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 R2DIR = ROOT / "reports" / "detector-r2-2026-11-16"
 sys.path[:0] = [str(R2DIR), str(ROOT / "scripts"), str(ROOT / "reports" / "v3-detector"), str(ROOT)]
 
-V3 = ROOT / ".runs" / "2026-11-14_1818_v3"
-K1 = ROOT / ".runs" / "2026-11-16_0105_v4-K1"
-K3 = ROOT / ".runs" / "2026-11-16_0105_v4-K3"
+V3 = campaign_dir("2026-11-14_1818_v3")
+K1 = campaign_dir("2026-11-16_0105_v4-K1")
+K3 = campaign_dir("2026-11-16_0105_v4-K3")
 CHECK_RUNS = ("v3-C2-sburst-s030u070-pfifo-r1", "v3-C2-sburst-s030u070-codel-r2", "v3-M13-sburst-copa-pfifo-r1")
 FEATS = ("F1", "F2", "F3", "loss")
 LEAD_WINDOW = 300   # R2: first signal within 300 ticks after a GT3 onset
+# farm base (2026-11-21): K5_FARM=<dir outside quiclab> keeps the temporary farm (tick files, GT-Q truth) outside quiclab
+# and deletes each run's farm once its row is written without error; default: under this folder (kept)
+FARM_BASE = Path(os.environ.get("K5_FARM", str(HERE)))
 
 
 # ---------------------------------------------------------------------------------------------------------- runs
@@ -65,7 +70,7 @@ def runs_of(kind, only=None, k5=None):
                      and p.name.split("-")[4] in ("pfifo", "codel"))
     else:
         assert k5, "--k5 <K5 campaign folder>"
-        rs = sorted(p for p in Path(k5).iterdir() if p.is_dir() and p.name.startswith("v4-") and "-GATE-" not in p.name)
+        rs = sorted(p for p in resolve(Path(k5)).iterdir() if p.is_dir() and p.name.startswith("v4-") and "-GATE-" not in p.name)
     rs = [p for p in rs if (p / "v3-checks.json").exists()]
     if only:
         rs = [p for p in rs if p.name in only]
@@ -167,7 +172,7 @@ def _worker(rd: Path, kind: str) -> dict:
     import shadow_v2_step3 as s3
     import shadow_v2_step5 as s5
     before = folder_state(rd)
-    fd = farm(rd, HERE / kind / "farm")
+    fd = farm(rd, FARM_BASE / kind / "farm")
     r2._setup()
     gref = json.loads(r2.GREF_FILE.read_text())
     run = d.Run(fd)
@@ -219,6 +224,9 @@ def _worker(rd: Path, kind: str) -> dict:
             finally:
                 gtq.write = keep
             gq = res[1] if res is not None else None
+            if res is not None:                           # 2026-11-21: GT-Q episode rows of the frozen detector (L_obs,
+                keepk = ("flow", "hit", "L_obs_ms", "L_0_ms", "censor_ms", "harmful_600", "lead_600_ms", "t0")
+                out["gtq_eps"] = [{k: e.get(k) for k in keepk} for e in res[0] if e["detector"] == "v2-owd"]
         out.update(score=score, gtq=gq, harm=r2.on_at_harm(run, fd, sp2, names),
                    gtq_status=(d.rows(fd / "truth" / "gtq-status.csv")[0]
                                if (fd / "truth" / "gtq-status.csv").exists() else None))
@@ -261,6 +269,11 @@ def cmd_rows(kind, jobs, only, k5):
         for i, r in enumerate(pool.imap_unordered(worker, [(p, kind) for p in rs]), 1):
             fh.write(json.dumps(r, default=enc) + "\n")
             fh.flush()
+            if "K5_FARM" in os.environ and "error" not in r and r.get("run_folder_unchanged"):
+                fdir = FARM_BASE / kind / "farm" / r.get("campaign", "") / r["run"]
+                if fdir.is_dir() and ROOT not in fdir.resolve().parents:
+                    import shutil
+                    shutil.rmtree(fdir)
             print(f"  {i}/{len(rs)} {r['run']}{' ERROR ' + r['error'] if 'error' in r else ''}", flush=True)
     return 0
 
