@@ -5,7 +5,7 @@
     .venv/bin/python3 scripts/rerun_v4.py --run --out .runs/<ts>_v4-rerun RUN ...   # the user starts it
 
 The suite v4 planner is used unchanged (scripts/v4_suite.py: CAMPAIGNS, plan_all, run_one); each run's set (K1 / K2 /
-K3) is found from the campaign folder that holds the original. Before running, every regenerated plan, topology,
+K3 / K5) is found from the campaign folder that holds the original. Before running, every regenerated plan, topology,
 scenario and windows file must be byte-identical to the original campaign's _gen file, except the plan's "git"
 field (the planning commit, recorded only); else nothing runs. The
 originals and their folders are never written. Resume: a run whose folder in --out already has v3-checks.json is
@@ -31,10 +31,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import v4_suite as v4   # noqa: E402
+import k5_suite as k5s  # noqa: E402
+
+# K5 (user 2026-11-20: re-run three K5 runs): the K5 planner hooks, exactly as k5_suite.main sets them; topo_of_k5
+# returns v4's topology unchanged for cells without the K5 sender keys, so K1-K3 regeneration is unaffected
+v4.topo_of = k5s.topo_of_k5
+v4.CAMPAIGNS["K5"] = k5s.k5
 from quiclab.runtime import _RUN_ID_RE   # noqa: E402
 
 RUNS = Path(__file__).resolve().parents[1] / ".runs"
-CAMPS = {"K1": "2026-11-16_0105_v4-K1", "K2": "2026-11-16_0105_v4-K2", "K3": "2026-11-16_0105_v4-K3"}
+CAMPS = {"K1": "2026-11-16_0105_v4-K1", "K2": "2026-11-16_0105_v4-K2", "K3": "2026-11-16_0105_v4-K3",
+         "K5": "2026-11-19_2213_v4-K5"}
 SUFFIXES = ("-plan.json", "-topology.yaml", ".yaml", "-windows.json")
 
 
