@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import json
 import math
 import statistics
@@ -253,17 +254,49 @@ def cwnd_obs(run: d.Run, sid: str, t_end: float) -> np.ndarray:
     return out
 
 
+# Min RTT for onset alignment (switch added 2026-11-20, user): "running" (default, causal) = the running minimum at each
+# onset's alarm time; "whole-run" = the behaviour before 2026-11-20 exactly (one t = 0 meta record per flow with the
+# whole-run minimum; the oracle sources shifted by it). Set by --minrtt, by build(minrtt=...), or for scripts that call
+# build() unchanged by the environment variable GROUPING_MINRTT (read at import).
+MINRTT_MODES = ("running", "whole-run")
+MINRTT = os.environ.get("GROUPING_MINRTT", "running")
+if MINRTT not in MINRTT_MODES:
+    raise ValueError(f"GROUPING_MINRTT={MINRTT!r}: expected one of {MINRTT_MODES}")
+
+
 def build(run_dir: Path, cfg: Config, backdate_max: float, warmup: float, qd_ms: float,
-          source: str = "shadow") -> tuple[list, dict, list[dict]]:
+          source: str = "shadow", minrtt: str | None = None) -> tuple[list, dict, list[dict]]:
+    mode = minrtt or MINRTT
+    if mode not in MINRTT_MODES:
+        raise ValueError(f"minrtt={mode!r}: expected one of {MINRTT_MODES}")
     run = load_run(run_dir)
     truth = truth_of(run)
     truth["secondary"] = truth_of(run, "gt3") if (run_dir / "grouping" / "windows.json").exists() else None
     t_end = run.duration
     rendition = {s: float(run.topology["subscribers"][s]["rate_kbps"]) * 1000 for s in run.subs}
-    mrtt = {}
+    # Min RTT as an online system knows it (user decision 2026-11-19, fixed 2026-11-20): the running minimum of the
+    # sender's min_rtt_us over the ACK rows up to the time asked, not the whole-run minimum (look-ahead). An onset is
+    # aligned with the value at its alarm time (t_arrival): a "meta" record with that value precedes every onset
+    # (Engine.on_meta replaces the flow's value); the t = 0 record carries the first ACK row's value. Oracle sources
+    # (owd, truth) take the value at their episode start. Before a flow's first ACK row: that row's value.
+    # minrtt "whole-run": the old rule, unchanged (mrtt_at then returns the whole-run minimum at every time).
+    mrtt_rows, whole = {}, {}
     for s in run.subs:
-        a = pd.read_csv(run.sender_file(s, "acks"), usecols=["min_rtt_us"])
-        mrtt[s] = float(a.min_rtt_us.min()) / 1e6
+        if mode == "whole-run":
+            a = pd.read_csv(run.sender_file(s, "acks"), usecols=["min_rtt_us"])
+            whole[s] = float(a.min_rtt_us.min()) / 1e6
+            continue
+        a = pd.read_csv(run.sender_file(s, "acks"), usecols=["mono_us", "min_rtt_us"]).dropna()
+        t = run.t_mono_us(a.mono_us.values)
+        o = np.argsort(t, kind="stable")
+        mrtt_rows[s] = (t[o], np.minimum.accumulate(a.min_rtt_us.values[o].astype(float)) / 1e6)
+
+    def mrtt_at(s: str, t: float) -> float:
+        if mode == "whole-run":
+            return whole[s]
+        ts, v = mrtt_rows[s]
+        return float(v[max(int(np.searchsorted(ts, t, side="right")) - 1, 0)])
+
     onsets = []
     if source in ("shadow", "shadow-owd"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -292,22 +325,29 @@ def build(run_dir: Path, cfg: Config, backdate_max: float, warmup: float, qd_ms:
         eps = {s: owd_episodes(run, s, warmup) for s in run.subs}
         for s in run.subs:
             for start, end in eps[s]:
-                t = start + mrtt[s]
-                onsets.append({"flow": s, "t_arrival": t, "t_onset": t, "end": end + mrtt[s]})
+                m = mrtt_at(s, start)
+                onsets.append({"flow": s, "t_arrival": start + m, "t_onset": start + m, "end": end + m})
     elif source == "truth":
         if not truth["bursts"]:
             raise RuntimeError(f"{run_dir.name}: no burst hit labels, --onsets truth needs detector/bursts.csv")
         eps = {s: truth_episodes(truth, s, warmup) for s in run.subs}
         for s in run.subs:
             for start, end in eps[s]:
-                t = start + mrtt[s] / 2
-                onsets.append({"flow": s, "t_arrival": t, "t_onset": t, "end": end + mrtt[s] / 2})
+                m = mrtt_at(s, start)
+                onsets.append({"flow": s, "t_arrival": start + m / 2, "t_onset": start + m / 2, "end": end + m / 2})
     else:
         raise ValueError(source)
     eps = {s: [(o["t_arrival"], o["end"]) for o in onsets if o["flow"] == s] for s in run.subs}
-    records: list = [("meta", 0.0, FlowMeta(s, mrtt[s], False, rendition[s])) for s in run.subs]
-    for o in onsets:
-        records.append(("onset", o["t_arrival"], Onset(o["flow"], o["t_onset"], o["t_arrival"])))
+    if mode == "whole-run":
+        records: list = [("meta", 0.0, FlowMeta(s, whole[s], False, rendition[s])) for s in run.subs]
+        for o in onsets:
+            records.append(("onset", o["t_arrival"], Onset(o["flow"], o["t_onset"], o["t_arrival"])))
+    else:
+        records = [("meta", 0.0, FlowMeta(s, float(mrtt_rows[s][1][0]), False, rendition[s])) for s in run.subs]
+        for o in onsets:
+            f, t = o["flow"], o["t_arrival"]
+            records.append(("meta", t, FlowMeta(f, mrtt_at(f, t), False, rendition[f])))
+            records.append(("onset", t, Onset(f, o["t_onset"], t)))
     n = int(math.ceil(t_end / OBS_WINDOW)) + 1
     for s in run.subs:
         obs = sent_rate_obs(run, s, rendition[s], cfg.obs_fraction, t_end) if cfg.obs_mode == "sent_rate" \
@@ -719,7 +759,13 @@ def main(argv: list[str]) -> None:
     ap.add_argument("--backdate-qd-ms", type=float, default=10.0, help="queue delay that counts as backlog (ms)")
     ap.add_argument("--warmup", type=float, default=d.WARMUP_S, help="ignore onsets before this run time (s)")
     ap.add_argument("--spread-only", action="store_true", help="only measure the per-burst onset spread")
+    ap.add_argument("--minrtt", choices=MINRTT_MODES, default=None,
+                    help="min RTT for onset alignment: running (causal, default) or whole-run (before 2026-11-20); "
+                         "default from GROUPING_MINRTT, else running")
     a = ap.parse_args(argv)
+    if a.minrtt:
+        global MINRTT
+        MINRTT = a.minrtt
     over = {}
     for it in a.set:
         k, v = it.split("=", 1)
