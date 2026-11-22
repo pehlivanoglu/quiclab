@@ -63,6 +63,17 @@ ACC_BINS = (1, 2, 3, 4, 5, 6, 7, 8)   # (M) accuracy by events seen: 1..8 and "m
 FEW_RUNS = 5            # (P) user 2026-11-19: columns resting on 5 runs or fewer (top notice list, per-run values)
 FLAGGED = {"v4-C1-sjoin-copa-pfifo-r2": "one unmatched drop record at the router (trace one drop row more than the "
            "kernel counter; GT-Q / GT-H on that hop by one packet); client-side inputs unaffected"}   # (P) user 2026-11-19
+FLAGGED_CELLS = {"v4-L2-fbcross-x80-": "cell flag: checks 1 and 5 fail in every run of this cell by its design (FlowBot "
+                 "cross load at x80; rerun-health.md); kept in its table"}   # (P) user 2026-11-19
+
+
+def flag_note(run: str) -> str | None:
+    base = run.split("@")[0]
+    if base in FLAGGED:
+        return FLAGGED[base]
+    return next((v for k, v in FLAGGED_CELLS.items() if base.startswith(k)), None)
+
+
 EXTRA_RERUN = ("v4-C1-sjoin-copa-pfifo-r2",)   # (P) user 2026-11-19: its re-run shown next to it, in no table total
 COL_ORDER = ("main r1", "main r2", "main r3+", "robustness r1", "robustness r2", "robustness r3+")
 
@@ -532,7 +543,7 @@ def cmd_report(kind):
         L.append("")
 
     # flagged runs and their re-runs (extra rows, in no total)
-    fl = [r for r in R if r["run"] in FLAGGED]
+    fl = [r for r in R if flag_note(r["run"]) is not None]
     if fl or extra:
         L.append("## Flagged runs (kept in their table) and extra re-run rows (in no total)\n")
         L.append("| run | table | row | pair P (NPR-B) | leaf F1 per candidate (NPR-B / NPR-A / NPR-A10 / SETS-v1.1) | note |")
@@ -543,7 +554,7 @@ def cmd_report(kind):
             L.append(f"| {base} | {r['table'] if r['table'] != 'extra' else 'extra'} | {row} | "
                      f"{f_(point([r], 'NPR-B')[0])} | " + " / ".join(f_(point([r], n)[2]) for n in
                                                         ("NPR-B", "NPR-A", "NPR-A10", SETS_REF))
-                     + f" | {FLAGGED.get(base, '') if r['table'] != 'extra' else 'shown next to the original; replaces nothing'} |")
+                     + f" | {flag_note(base) or '' if r['table'] != 'extra' else 'shown next to the original; replaces nothing'} |")
         L.append("")
 
     # decision (main r1 / r2 totals only)

@@ -12,10 +12,10 @@ disk_ok() {
 }
 T="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 nice -n 19"
 disk_ok equivalence
-python3 reports/batch_guard.py auto --session npr-k5 --what "incr NPR-B equivalence (equiv.py)" --cores 2 --expect "+1.5h" \
+.venv/bin/python3 reports/batch_guard.py auto --session npr-k5 --what "incr NPR-B equivalence (equiv.py)" --cores 2 --expect "+1.5h" \
   -- sh -c "$T .venv/bin/python3 $D/equiv.py rows --jobs 2 >> $D/equiv.log 2>&1; .venv/bin/python3 $D/equiv.py report > $D/equiv-report.log 2>&1; echo \$? > $D/equiv.exit; date '+%F %T' > $D/equiv.done" 2>> $D/guard-equiv.log
 if [ "$(cat $D/equiv.exit 2>/dev/null)" != "0" ]; then echo "$(date '+%F %T') equivalence FAIL or incomplete: cost run not started" >> $D/stage1.log; exit 1; fi
 disk_ok cost
-python3 reports/batch_guard.py auto --session npr-k5 --what "incr NPR-B cost to 1000 events (cost_incr.py)" --cores 1 --expect "+5h" \
+.venv/bin/python3 reports/batch_guard.py auto --session npr-k5 --what "incr NPR-B cost to 1000 events (cost_incr.py)" --cores 1 --expect "+5h" \
   -- sh -c "$T .venv/bin/python3 $D/cost_incr.py run 5 >> $D/cost-incr.log 2>&1; .venv/bin/python3 $D/cost_incr.py report > $D/cost-incr-report.log 2>&1; date '+%F %T' > $D/cost-incr.done" 2>> $D/guard-cost-incr.log
 echo "$(date '+%F %T') stage 1 batch done" >> $D/stage1.log
