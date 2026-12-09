@@ -255,7 +255,8 @@ every finished run. Resume with the same start command: it skips runs whose scor
 restarts a run whose simulation did not finish (its folder kept and reported, never deleted).
 
 What the driver checks:
-- Before each run: free disk, against the run's expected size; it stops cleanly if the end would fall below 50 GB.
+- Before each run: free disk minus the expected raw output and cache of the new run and of the runs still
+  simulating; it stops cleanly below 20 GB (stop line 30 -> 20 GB, user 2026-11-20) and logs a warning below 50 GB.
 - Before each step: the expected peak memory against 45 GB minus what is running. It does not start a step that
   does not fit.
 - Every minute: swap use. If the machine swaps, it stops and reports.
@@ -288,7 +289,7 @@ If that is below 50 GB, there is no command.
 - **W3.** The layout of the U 0.70 row (L50 assumed).
 - **W4.** The light health check (section 3): write it?
 - **W5.** The faster scoring path (section 4): write it?
-- **W6.** The uneven layout's leaf list (drawn by `--plan-only`; the sampled share above uses L50 as a proxy).
+- **W6.** Decided 2026-11-20: the uneven layout traces the smallest, lower-median and largest leaf (section 11).
 
 ## 10. Risks
 
@@ -300,3 +301,111 @@ If that is below 50 GB, there is no command.
 - **R4.** The U 0.70 simulation time factor (x1.4) and the "upstream" trace share (layout without upstream
   background) are assumptions.
 - **R5.** Everything rests on one 300-client run until the smoke runs.
+
+## 11. Uneven layout: traced leaves spread over leaf sizes (user decision 2026-11-20, implemented)
+
+**Rule:** in the uneven layout the router trace covers:
+- the upstream link;
+- the smallest leaf, the leaf of median size and the largest leaf, by number of clients;
+- ties are broken by leaf index; with an even number of leaves, the lower of the two middle leaves.
+
+L10, L50 and L100 keep the earlier sampling (every 10th leaf, at least 3). C3 has no trace, so the rule does not
+apply there.
+
+| run | leaf sizes | traced before | traced now | traced share of clients |
+|---|---|---|---|---|
+| C1 uneven (100) | 2 3 5 8 12 20 50 | l01 l02 l03 (2, 3, 5) | l01 (2), l04 (8), l07 (50) | 10 % -> 60 % |
+| C2 uneven (300) | 2 3 5 8 12 20 50 200 | l01 l02 l03 (2, 3, 5) | l01 (2), l04 (8, lower middle), l08 (200) | 3 % -> 70 % |
+
+**The earlier budget did not use the traced leaves.** For the uneven layout `stagec_numbers.py` used L50 leaves as a
+proxy for the traced share (W6): 100 % of the clients at C1 (2 leaves of 50, all traced) and 50 % at C2. The leaves
+actually traced (l01-l03) carried 10 % and 3 %. The model now uses the traced share of clients from the real leaf
+list.
+
+Per run (600 s; the same extrapolation from the 300-client run as the rest of this plan):
+
+| per run | C1 earlier budget | C1 real before | **C1 now** | C2 earlier budget | C2 real before | **C2 now** |
+|---|---|---|---|---|---|---|
+| router trace raw / zstd GB | 1.7 / 0.24 | 0.5 / 0.07 | **1.2 / 0.16** | 3.1 / 0.43 | 1.2 / 0.16 | **4.0 / 0.54** |
+| peak disk per run (raw output + tick cache) GB | 3.9 | 2.5 | **3.3** | 9.3 | 7.2 | **10.2** |
+| final disk per run (zstd) GB | 0.5 | 0.3 | **0.5** | 1.3 | 1.0 | **1.4** |
+| health min / peak GB | 6 / 5.3 | 2 / 1.5 | **4 / 3.7** | 10 / 9.7 | 4 / 3.7 | **13 / 12.2** |
+| GT-Q min / peak GB | 13 / 6.6 | 4 / 1.9 | **9 / 4.5** | 24 / 11.9 | 9 / 4.6 | **31 / 15.0** |
+
+- **Unchanged by the trace:**
+  - detector / SETS / GT3: 2 / 1 / 1 min at C1, 5 / 6 / 4 min at C2;
+  - simulation: 0.4-0.5 GB.
+- **The 8 uneven runs together:**
+  - final disk 7.6 GB (earlier budget 7.4, real before 5.3);
+  - heavy scoring 3.8 h (earlier budget 3.6, real before 1.2).
+- **Grid:** outputs 56.0 -> 56.2 GB compressed (286.6 -> 287.8 raw); heavy scoring 18.8 -> 19.0 h.
+- **Limits:**
+  - Disk peak: the largest run in flight is still 1000 x L10 (19.9 GB); C2 uneven stays below it at 10.2 GB.
+  - Memory: the largest step is GT-Q at 15.0 GB, under the 45 GB limit.
+  - **No limit is exceeded.**
+- **Assumptions:**
+  - trace size grows with the traced clients;
+  - health and GT-Q time and memory grow with trace bytes;
+  - a 200-client leaf has never been traced, so its numbers are extrapolated.
+
+**First C2 uneven run measured before the others are scored** (user 2026-11-20). `stagec.py run`:
+- times every scoring step (`/usr/bin/time`; wall time and peak RSS in `<run>/logs/score-<step>.time`);
+- after the first C2 uneven run is scored, writes its router-trace size and its GT-Q and health time and peak memory,
+  next to the expected values, to `simulation/runs/stageC/first-C2-uneven.json`, and logs them;
+- simulates the other three C2 uneven runs but does not score them until the user creates
+  `simulation/runs/stageC/release-C2-uneven`. The other runs and blocks go on.
+  - While they wait, each keeps its raw output and tick cache (about 10 GB each).
+  - Once only held runs are left, the batch waits instead of finishing; resume and release both work with the same
+    command.
+
+**Checks:**
+- Dry run regenerated with the plan check (`dry-run.md`, 2026-11-20 17:07; 0 plans fail). Compared with the
+  2026-11-19 dry run, only these changed:
+  - the uneven leaf lines and the 8 uneven run rows;
+  - the date and the free-disk line (free disk then 236 GB, now 132 GB).
+  The plan-check lines (plan records, port blocks) are identical for every run, uneven included: the traced leaves
+  change which egresses carry a trace, not the number of monitor records. L10 / L50 / L100 are unchanged.
+- `numbers.md` regenerated.
+- Plan builds checked:
+  - C2 uneven traces r1->r2, r2->switch-l01, l04 and l08;
+  - C1 uneven traces r1->r2, l01, l04 and l07;
+  - C2 L50 still traces l01 / l02 / l03.
+- Stage B plans (type not "stagec") keep their sampling: B2 A4 still traces a, b.
+- Hold tested with a mock scheduler in scratch: the first run is reported and the others wait. After the release they
+  are scored and the batch finishes.
+
+## 12. Disk check with the 20 GB stop line (user decision 2026-11-20)
+
+The stop line is 20 GB (was 30); the warning stays at 50 GB. It is read in three places, all changed:
+- `simulation/simlab/stagec.py` `DISK_STOP_GB`: the driver, before every simulation;
+- `simulation/simlab/run.py` `MIN_FREE_GB`: the runner the driver calls for each simulation (also the QUIC runner
+  qrun.py). It refuses to start below the line, independently of the driver;
+- `simulation/simlab/stageb.py`: the stage B driver (stageB2 gate).
+
+Dry run before / after the change: identical except the date and the free-disk line (K5 writing in between). The
+C2 uneven hold stays on the scoring; no compression of unscored runs; group B stays on disk.
+
+| `df` 2026-11-20 19:35: 160 GB free | GB |
+|---|---|
+| peak use (all outputs kept + two 1000-client runs in flight + one tick cache) | ~89 |
+| **free at the peak** | **~71** |
+| peak use with the C2 uneven hold still waiting (3 x 8.0 GB raw instead of 1.4 GB) | ~109 |
+| **free at the peak with the hold waiting** | **~51** |
+| final use (compressed outputs) | 56.2 |
+| **free at the end** | **~104** |
+
+Free space moves with K5 (117-172 GB today). `df` is checked again right before stage C starts; the user is told if
+the free space at the peak would fall under 20 GB.
+
+## 13. Decisions 2026-11-22 (user)
+
+- **Transport: stage C runs entirely on QUIC bbr1** (option (a); "the simulation uses only QUIC bbr1 from now on"):
+  `stagec.py --transport quic`, `QUIC_CC = "bbr1"`, ACK matched to the testbed. FLAG: picoquic's BBR is not mvfst's BBR.
+  The TCP stand-in is no longer used for new work.
+- **SETS removed from stage C** ("SETS yok artik"): no SETS scoring step, no `sim/sets.json`, not in the completeness
+  check. The `events` step stays (it keeps `sim/events-E0.json` and `sim/events-E1-0.5.json`, from which the analysis
+  session scores NPR later). Mock scheduler after the change: 42 / 42 done, hold ok, 316 scoring calls, none SETS.
+  Expected saving: the SETS step was ~8.9 h in the model (~3-5 h with the fast path).
+- Scope side file (`windows-scope.json`) is a stage C step (2026-11-21, P2).
+- Night chain `simulation/runs/joblogs/night.sh a`: waits for the bbr1 scaling job, runs the 20-client stage C test
+  (every step), then stage C (--sim-parallel 3); the user starts it.

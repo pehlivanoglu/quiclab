@@ -1,4 +1,4 @@
-# Stage C dry run (2026-11-19 18:33): nothing is simulated, scored, deleted or compressed
+# Stage C dry run (2026-11-20 17:07): nothing is simulated, scored, deleted or compressed
 
 Runs: 42; run folders /home/ubuntu/Research/Repos/multirelay/quiclab/simulation/runs/stageC/<block>/<run>; plans /home/ubuntu/Research/Repos/multirelay/quiclab/simulation/runs/stageC/plans/<run>; tick cache /home/ubuntu/simcache-stageC/<block>/<run> (one run at a time); state /home/ubuntu/Research/Repos/multirelay/quiclab/simulation/runs/stageC/state.json
 
@@ -7,11 +7,11 @@ Runs: 42; run folders /home/ubuntu/Research/Repos/multirelay/quiclab/simulation/
 - 100 clients, L10: l01: 10, l02: 10, l03: 10, l04: 10, l05: 10, l06: 10, l07: 10, l08: 10, l09: 10, l10: 10; sampled (C1/C2): l01, l02, l03
 - 100 clients, L50: l01: 50, l02: 50; sampled (C1/C2): l01, l02
 - 100 clients, L100: l01: 100; sampled (C1/C2): l01
-- 100 clients, uneven: l01: 2, l02: 3, l03: 5, l04: 8, l05: 12, l06: 20, l07: 50; sampled (C1/C2): l01, l02, l03
+- 100 clients, uneven: l01: 2, l02: 3, l03: 5, l04: 8, l05: 12, l06: 20, l07: 50; sampled (C1/C2): l01, l04, l07
 - 300 clients, L10: 30 leaves of 10; sampled (C1/C2): l01, l11, l21
 - 300 clients, L50: l01: 50, l02: 50, l03: 50, l04: 50, l05: 50, l06: 50; sampled (C1/C2): l01, l02, l03
 - 300 clients, L100: l01: 100, l02: 100, l03: 100; sampled (C1/C2): l01, l02, l03
-- 300 clients, uneven: l01: 2, l02: 3, l03: 5, l04: 8, l05: 12, l06: 20, l07: 50, l08: 200; sampled (C1/C2): l01, l02, l03
+- 300 clients, uneven: l01: 2, l02: 3, l03: 5, l04: 8, l05: 12, l06: 20, l07: 50, l08: 200; sampled (C1/C2): l01, l04, l08
 - 1000 clients, L10: 100 leaves of 10; sampled (none: no trace at 1000): -
 - 1000 clients, L50: 20 leaves of 50; sampled (none: no trace at 1000): -
 - 1000 clients, L100: l01: 100, l02: 100, l03: 100, l04: 100, l05: 100, l06: 100, l07: 100, l08: 100, l09: 100, l10: 100; sampled (none: no trace at 1000): -
@@ -33,10 +33,10 @@ Runs: 42; run folders /home/ubuntu/Research/Repos/multirelay/quiclab/simulation/
 | 10 | sim-C-C1-L100-n100-pfifo-r2 | sample | 3.1 | 0.5 | 0.7 | 4-5 | 23 | 6.6 |
 | 11 | sim-C-C1-L100-n100-codel-r1 | sample | 3.1 | 0.5 | 0.7 | 4-5 | 23 | 6.6 |
 | 12 | sim-C-C1-L100-n100-codel-r2 | sample | 3.1 | 0.5 | 0.7 | 4-5 | 23 | 6.6 |
-| 13 | sim-C-C1-uneven-n100-pfifo-r1 | sample | 3.1 | 0.5 | 0.7 | 4-5 | 23 | 6.6 |
-| 14 | sim-C-C1-uneven-n100-pfifo-r2 | sample | 3.1 | 0.5 | 0.7 | 4-5 | 23 | 6.6 |
-| 15 | sim-C-C1-uneven-n100-codel-r1 | sample | 3.1 | 0.5 | 0.7 | 4-5 | 23 | 6.6 |
-| 16 | sim-C-C1-uneven-n100-codel-r2 | sample | 3.1 | 0.5 | 0.7 | 4-5 | 23 | 6.6 |
+| 13 | sim-C-C1-uneven-n100-pfifo-r1 | sample | 2.5 | 0.5 | 0.7 | 4-5 | 17 | 4.5 |
+| 14 | sim-C-C1-uneven-n100-pfifo-r2 | sample | 2.5 | 0.5 | 0.7 | 4-5 | 17 | 4.5 |
+| 15 | sim-C-C1-uneven-n100-codel-r1 | sample | 2.5 | 0.5 | 0.7 | 4-5 | 17 | 4.5 |
+| 16 | sim-C-C1-uneven-n100-codel-r2 | sample | 2.5 | 0.5 | 0.7 | 4-5 | 17 | 4.5 |
 | 17 | sim-C-C2-L10-n300-pfifo-r1 | sample | 5.3 | 1.0 | 2.2 | 14-14 | 31 | 5.6 |
 | 18 | sim-C-C2-L10-n300-pfifo-r2 | sample | 5.3 | 1.0 | 2.2 | 14-14 | 31 | 5.6 |
 | 19 | sim-C-C2-L10-n300-codel-r1 | sample | 5.3 | 1.0 | 2.2 | 14-14 | 31 | 5.6 |
@@ -49,10 +49,10 @@ Runs: 42; run folders /home/ubuntu/Research/Repos/multirelay/quiclab/simulation/
 | 26 | sim-C-C2-L100-n300-pfifo-r2 | sample | 9.4 | 1.6 | 2.2 | 14-14 | 72 | 19.7 |
 | 27 | sim-C-C2-L100-n300-codel-r1 | sample | 9.4 | 1.6 | 2.2 | 14-14 | 72 | 19.7 |
 | 28 | sim-C-C2-L100-n300-codel-r2 | sample | 9.4 | 1.6 | 2.2 | 14-14 | 72 | 19.7 |
-| 29 | sim-C-C2-uneven-n300-pfifo-r1 | sample | 7.1 | 1.3 | 2.2 | 14-14 | 49 | 11.9 |
-| 30 | sim-C-C2-uneven-n300-pfifo-r2 | sample | 7.1 | 1.3 | 2.2 | 14-14 | 49 | 11.9 |
-| 31 | sim-C-C2-uneven-n300-codel-r1 | sample | 7.1 | 1.3 | 2.2 | 14-14 | 49 | 11.9 |
-| 32 | sim-C-C2-uneven-n300-codel-r2 | sample | 7.1 | 1.3 | 2.2 | 14-14 | 49 | 11.9 |
+| 29 | sim-C-C2-uneven-n300-pfifo-r1 | sample | 8.0 | 1.4 | 2.2 | 14-14 | 58 | 15.0 |
+| 30 | sim-C-C2-uneven-n300-pfifo-r2 | sample | 8.0 | 1.4 | 2.2 | 14-14 | 58 | 15.0 |
+| 31 | sim-C-C2-uneven-n300-codel-r1 | sample | 8.0 | 1.4 | 2.2 | 14-14 | 58 | 15.0 |
+| 32 | sim-C-C2-uneven-n300-codel-r2 | sample | 8.0 | 1.4 | 2.2 | 14-14 | 58 | 15.0 |
 | 33 | sim-C-C3-L10-n1000-pfifo-r1 | none | 12.5 | 2.7 | 7.4 | 47-63 | 91 | 13.7 |
 | 34 | sim-C-C3-L10-n1000-pfifo-r2 | none | 12.5 | 2.7 | 7.4 | 47-63 | 91 | 13.7 |
 | 35 | sim-C-C3-L50-n1000-pfifo-r1 | none | 12.5 | 2.7 | 7.4 | 47-63 | 91 | 13.7 |
@@ -123,4 +123,4 @@ Runs: 42; run folders /home/ubuntu/Research/Repos/multirelay/quiclab/simulation/
 
 ## Disk check
 
-free now 236 GB; outputs kept (compressed) 56 GB; peak extra while running (largest raw run + its cache) 20 GB per running 1000-client run; expected free at the end 180 GB (from today's free space)
+free now 132 GB; outputs kept (compressed) 56 GB; peak extra while running (largest raw run + its cache) 20 GB per running 1000-client run; expected free at the end 76 GB (from today's free space)
