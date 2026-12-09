@@ -1,0 +1,4 @@
+  // ── transport: QUIC (video_quic.h); the plan's TCP constants (segment, buffers, delayed ACK) are not used, except
+  // delack_count / delack_ms with --qack=plan.
+  const uint32_t segment = uint32_t(run.i64("segment"));
+

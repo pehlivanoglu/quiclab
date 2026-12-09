@@ -1,0 +1,6 @@
+// quicsimq: quicsim (simulation/ns3/quicsim/quicsim.cc) with real QUIC (picoquic through picoquic-ns3) as the
+// video transport instead of TCP BBR. Generated from quicsim.cc by simulation/quic/gen_quicsimq.py: every line
+// except the transport sections is quicsim.cc's (check: gen_quicsimq.py --check). Same plan, topology, queues,
+// stimuli, router trace and records. FLAG: picoquic's BBR is not mvfst's BBR.
+//
+//   build/scratch/quicsimq/ns3.48-quicsimq-optimized --plan=<run>/sim/plan.txt --out=<run> [--cc=bbr] [--qack=picoquic|plan]

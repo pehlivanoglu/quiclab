@@ -1,0 +1,110 @@
+diff -ruN -x picoquic -x find-picoquic.cmake ../../third_party/picoquic-ns3/src/picoquic/CMakeLists.txt picoquic/CMakeLists.txt
+--- ../../third_party/picoquic-ns3/src/picoquic/CMakeLists.txt	2026-11-19 23:33:45.096939263 -0500
++++ picoquic/CMakeLists.txt	2026-11-19 23:44:38.407811849 -0500
+@@ -10,6 +10,9 @@
+ 
+ # picoquic is built outside of ns-3 and located by third-party/CMakeLists.txt
+ # (see the --with-picoquic configuration option)
++# quiclab port to ns-3.48 (no top-level third-party/ directory): the same finder, verbatim, included
++# from this module; its default search path is ./picoquic (a link to the pinned picoquic tree).
++include(${CMAKE_CURRENT_SOURCE_DIR}/find-picoquic.cmake)
+ set(NS3_PICOQUIC
+     "OFF"
+     CACHE INTERNAL
+diff -ruN -x picoquic -x find-picoquic.cmake ../../third_party/picoquic-ns3/src/picoquic/model/picoquic-transport.cc picoquic/model/picoquic-transport.cc
+--- ../../third_party/picoquic-ns3/src/picoquic/model/picoquic-transport.cc	2026-11-19 23:33:45.097995570 -0500
++++ picoquic/model/picoquic-transport.cc	2026-11-19 23:44:38.407989152 -0500
+@@ -229,6 +229,18 @@
+ }
+ 
+ void
++QuicTransport::SetSendHook(SendHook hook)
++{
++    m_sendHook = std::move(hook);
++}
++
++void
++QuicTransport::SetRecvHook(RecvHook hook)
++{
++    m_recvHook = std::move(hook);
++}
++
++void
+ QuicTransport::SetPathEventCallback(TransportPathEventCallback cb)
+ {
+     NS_LOG_FUNCTION(this);
+@@ -321,6 +333,11 @@
+ 
+         const uint8_t receivedEcn = PicoquicEcnWrapper::GetReceivedEcn(packet);
+ 
++        if (m_recvHook)
++        {
++            m_recvHook(packet);
++        }
++
+         uint32_t pktSize = packet->GetSize();
+         auto buffer = std::make_unique<uint8_t[]>(pktSize);
+         packet->CopyData(buffer.get(), pktSize);
+@@ -446,6 +463,7 @@
+             break;
+         }
+ 
++#ifdef NS3_LOG_ENABLE
+         if (lastCnx != nullptr)
+         {
+             uint64_t cwin = picoquic_get_cwin(lastCnx);
+@@ -462,6 +480,7 @@
+                                                               << " rtt_ms=" << rttMs
+                                                               << " pacingRate=" << pacing);
+         }
++#endif
+ 
+         if (sendLength == 0)
+         {
+@@ -477,6 +496,10 @@
+         }
+ 
+         Ptr<Packet> pkt = Create<Packet>(m_sendBuffer, static_cast<uint32_t>(sendLength));
++        if (m_sendHook)
++        {
++            m_sendHook(pkt, lastCnx);
++        }
+         int sent = socket->SendTo(pkt, 0, dest);
+ 
+         if (sent < 0)
+diff -ruN -x picoquic -x find-picoquic.cmake ../../third_party/picoquic-ns3/src/picoquic/model/picoquic-transport.h picoquic/model/picoquic-transport.h
+--- ../../third_party/picoquic-ns3/src/picoquic/model/picoquic-transport.h	2026-11-19 23:33:45.097995570 -0500
++++ picoquic/model/picoquic-transport.h	2026-11-19 23:44:38.407890561 -0500
+@@ -45,6 +45,12 @@
+ {
+ 
+ using NewConnectionCallback = std::function<void(picoquic_cnx_t* cnx)>;
++// quiclab simulation patch: observation hooks. SendHook sees each outgoing datagram just before the UDP send (with
++// the connection that produced it, may be null); RecvHook sees each arriving datagram before picoquic parses it. Both
++// may add or read ns-3 packet tags (metadata, not bytes): the datagram's bytes, size and timing are unchanged.
++using SendHook = std::function<void(Ptr<Packet> packet, picoquic_cnx_t* cnx)>;
++using RecvHook = std::function<void(Ptr<const Packet> packet)>;
++
+ using TransportPathEventCallback = std::function<
+     void(picoquic_cnx_t* cnx, uint64_t uniquePathId, picoquic_call_back_event_t event)>;
+ 
+@@ -77,6 +83,10 @@
+ 
+     void SetPathEventCallback(TransportPathEventCallback cb);
+ 
++    void SetSendHook(SendHook hook);
++
++    void SetRecvHook(RecvHook hook);
++
+     void NotifyPathEvent(picoquic_cnx_t* cnx,
+                          uint64_t uniquePathId,
+                          picoquic_call_back_event_t event);
+@@ -137,6 +147,8 @@
+ 
+     NewConnectionCallback m_newCnxCb;
+     TransportPathEventCallback m_pathEventCb;
++    SendHook m_sendHook;
++    RecvHook m_recvHook;
+ 
+     static constexpr size_t kSendBufferSize = 1536;
+     uint8_t m_sendBuffer[kSendBufferSize];

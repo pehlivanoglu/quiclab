@@ -1,0 +1,5 @@
+// quicsim: one testbed run (topology.yaml + scenario.yaml, converted to a plan by
+// simlab/plan.py) on ns-3 with TCP BBR, writing the testbed's run-folder records so
+// the frozen detector, truths and grouping read it unchanged.
+//
+//   ./ns3 run "quicsim --plan=<run>/sim/plan.txt --out=<run>"

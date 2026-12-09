@@ -1,0 +1,8 @@
+# Real-QUIC copy (README.md): only the sources, patches and scripts are tracked.
+# ns-3.48 copy + its build: recreated from ../third_party/ns-3.48-download + patches (build_quic.sh).
+ns-3.48/
+# Pinned clones of picoquic / picoquic-ns3 / picotls (commits in README.md "Pins") and picoquic's build.
+third_party/
+# QUIC simulation outputs (B2 sets, scaling runs).
+runs/
+__pycache__/
