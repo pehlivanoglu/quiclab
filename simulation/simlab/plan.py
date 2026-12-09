@@ -88,9 +88,20 @@ TRACE_MODES = ("full", "sample", "none")
 SAMPLE_EVERY, SAMPLE_MIN = 10, 3          # (P) user 2026-11-18: upstream + every 10th leaf, never fewer than 3 leaves
 
 
+def spread_leaves(sizes: dict[str, int]) -> list[str]:
+    """Stage C uneven layout (user 2026-11-20): the smallest leaf, the leaf of median size and the largest leaf, by
+    number of clients, ties broken by leaf index (name order); with an even number of leaves the lower of the two
+    middle leaves."""
+    by = sorted(sizes, key=lambda x: (sizes[x], x))
+    return sorted({by[0], by[(len(by) - 1) // 2], by[-1]})
+
+
 def sampled_leaves(plan: dict) -> list[str]:
     """Leaf egresses traced under "sample": every 10th leaf in name order (the first, the 11th, ...), topped up in name
-    order to at least 3 (or all leaves if there are fewer). The upstream egress ("up") is always traced."""
+    order to at least 3 (or all leaves if there are fewer); stage C uneven layout: spread_leaves(). The upstream egress
+    ("up") is always traced."""
+    if plan.get("type") == "stagec" and plan.get("variant") == "uneven":
+        return spread_leaves({n: len(e["clients"]) for n, e in plan["egress"].items() if n != "up"})
     leaves = sorted(n for n in plan.get("egress", {}) if n != "up")
     pick = leaves[::SAMPLE_EVERY]
     for x in leaves:

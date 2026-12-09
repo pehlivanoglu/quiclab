@@ -37,7 +37,9 @@ import frozen  # noqa: E402,F401  (tick files from reports/sim-cache; never into
 import stageb_compare  # noqa: E402,F401  (sys.path for r1, grouping_adapter, det_eval)
 sys.path[:0] = [str(FROZEN_NPR), str(QUICLAB)]   # as candidates.py: the frozen copies first
 
-RUN = QUICLAB / "simulation" / "runs" / "scale300" / "sim-Cs-G1-sburst-n300-pfifo-r1"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paths  # noqa: E402  (quiclab first, else the external disk; user 2026-11-21)
+RUN = paths.resolve(QUICLAB / "simulation" / "runs" / "scale300" / "sim-Cs-G1-sburst-n300-pfifo-r1")
 OUT = QUICLAB / "reports" / "sim-scale300" / "sets-diag.json"
 DELTA_S = 0.15        # npr0b: the ACK test window before t0
 F1_OK = 0.9
@@ -134,13 +136,18 @@ def e1_events(rd, run, cfg, records, onsets, clients):
     import grouping_adapter as ga
     import npr0
     import npr0b
-    half = {}
+    # min RTT in effect for each onset: the last meta record of its flow before it (grouping_adapter emits the running
+    # minimum at the alarm before every onset since the min-RTT fix of 2026-11-20), as Engine.on_meta applies it
+    half, cur = {}, {}
     for kind, _t, obj in records:
         if kind == "meta":
-            half[obj.flow] = getattr(obj, "mrtt", 0.0) / 2 if cfg.align_mode == "half_mrtt" else 0.0
+            cur[obj.flow] = getattr(obj, "mrtt", 0.0) / 2 if cfg.align_mode == "half_mrtt" else 0.0
+        elif kind == "onset":
+            half[(obj.flow, obj.t_arrival)] = cur.get(obj.flow, 0.0)
     sess = ga.sessions_of(run)
     acks = {s: npr0.ack_times(run, s) for s in clients}
-    ons = sorted(({"flow": o["flow"], "t": o["t_onset"] - half.get(o["flow"], 0.0), "e": o["end"] - half.get(o["flow"], 0.0),
+    h = lambda o: half.get((o["flow"], o["t_arrival"]), 0.0)  # noqa: E731
+    ons = sorted(({"flow": o["flow"], "t": o["t_onset"] - h(o), "e": o["end"] - h(o),
                    "arr": o["t_arrival"]} for o in onsets if o["flow"] in acks), key=lambda o: (o["t"], o["flow"]))
     eps = {c: [(o["t"], o["e"]) for o in ons if o["flow"] == c] for c in clients}
     ev = npr0b.form_window(ons, 0.5)

@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 QUICLAB = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import health_lite as hl  # noqa: E402
+import paths  # noqa: E402  (quiclab first, else the external disk; user 2026-11-21)
 
 RUNS = QUICLAB / "simulation" / "runs"
 
@@ -112,11 +113,11 @@ def main(argv: list[str]) -> int:
                 if (rd / "sim" / "meta.json").exists():
                     rows_.append(row(rd, f"B2 {ack} {rd.name}"))
         for m in ("matched", "sample", "none"):
-            for rd in sorted((RUNS / "regress-d1" / m).iterdir()):
+            for rd in sorted((paths.resolve(RUNS / "regress-d1") / m).iterdir()):
                 rows_.append(row(rd, f"regress-d1 {m} {rd.name}"))
-        neg = negatives(RUNS / "regress-d1" / "none" / "sim-B-A4-hhier-def-pfifo-r1", scratch)
+        neg = negatives(paths.resolve(RUNS / "regress-d1") / "none" / "sim-B-A4-hhier-def-pfifo-r1", scratch)
     else:
-        rd = RUNS / "scale300" / "sim-Cs-G1-sburst-n300-pfifo-r1"
+        rd = paths.resolve(RUNS / "scale300") / "sim-Cs-G1-sburst-n300-pfifo-r1"
         rows_.append(row(rd, f"scale300 {rd.name}"))
         neg = []
     (scratch / f"health-lite-check-{kind}.json").write_text(json.dumps({"rows": rows_, "negatives": neg}, indent=1,

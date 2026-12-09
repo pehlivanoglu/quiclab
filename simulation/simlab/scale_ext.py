@@ -20,6 +20,15 @@ qtraffic sender); the simulation's sources have no such cap (quicsim traffic.h),
 flow per 2.5 Mb/s of background, so 300 clients already need 330. The cap is removed from the two event models
 (BurstsEvent, BgEvent) at import time and the scenario models are rebuilt; validation is otherwise unchanged,
 and a list of at most 256 validates exactly as before. Nothing in quiclab/ is edited.
+
+3. Router queue limit (S2, user GO 2026-11-26): quiclab.config.scenario caps queue_limit_packets at 100,000 (the
+testbed's qdisc); the 10,000-client upstream needs 107,292. The upper bound is removed from that field at import
+time (the lower bound gt=0 stays); a value <= 100,000 validates exactly as before.
+
+4. Plan build time (S2, user GO 2026-11-26): mininet_backend.base_rtt_s rebuilds the per-link delay map from
+scenario.initial_link (a scan over all links) for every subscriber, N^2 (2,000 clients: 4.04 M initial_link calls,
+376 s). The map is now built once per (topology, scenario) pair and reused; the RTT sum over the path is unchanged,
+so plan.txt is byte-identical (checked 2026-11-26 on four stage C plans, 100-1,000 clients).
 """
 
 from __future__ import annotations
@@ -82,6 +91,54 @@ def _lift_flow_weight_cap() -> None:
 
 
 _lift_flow_weight_cap()
+
+
+def _lift_queue_limit_cap() -> None:
+    import annotated_types
+    from pydantic import BaseModel
+
+    from quiclab.config import scenario as sc
+    models = [v for v in vars(sc).values() if isinstance(v, type) and issubclass(v, BaseModel) and v is not BaseModel]
+    changed = False
+    for m in models:
+        fi = m.model_fields.get("queue_limit_packets")
+        if fi is None:
+            continue
+        keep = [x for x in fi.metadata if not isinstance(x, annotated_types.Le)]
+        if len(keep) != len(fi.metadata):
+            fi.metadata[:] = keep
+            changed = True
+    if changed:
+        for m in models:
+            m.model_rebuild(force=True)
+
+
+_lift_queue_limit_cap()
+
+
+def _cache_base_rtt() -> None:
+    from quiclab.orchestrator import mininet_backend as mb
+    if getattr(mb.base_rtt_s, "__wrapped_original__", None):
+        return
+    orig = mb.base_rtt_s
+    last: list = [None, None, None]   # topology, scenario, delay map (objects kept, so identity stays valid)
+
+    def base_rtt_s(topology, scenario, src, dst):
+        if last[0] is not topology or last[1] is not scenario:
+            delay = {}
+            for link in topology.links:
+                forward, reverse = scenario.initial_link(link.from_, link.to)
+                delay[(link.from_, link.to)] = forward.delay_ms or 0.0
+                delay[(link.to, link.from_)] = reverse.delay_ms or 0.0
+            last[:] = [topology, scenario, delay]
+        delay = last[2]
+        return sum(delay.get(h, 0.0) + delay.get(h[::-1], 0.0) for h in mb._path_hops(topology, src, dst)) / 1000
+
+    base_rtt_s.__wrapped_original__ = orig
+    mb.base_rtt_s = base_rtt_s
+
+
+_cache_base_rtt()
 
 node_loopback_ips.__wrapped_original__ = _orig_nodes
 traffic_route_ips.__wrapped_original__ = _orig_routes

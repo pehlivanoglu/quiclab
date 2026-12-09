@@ -5,7 +5,7 @@
     python3 simulation/simlab/stagec_numbers.py > reports/sim-stageC-plan/numbers.md
 
 Grid: 600 s. 100 and 300 clients x 4 layouts x pfifo / CoDel x 2 seeds, GT-Q with sampled router trace (upstream +
-every 10th leaf, >= 3 leaves). 1000 clients: pfifo, 4 layouts x 2 seeds + the U 0.70 row (2 runs; layout L50 assumed,
+every 10th leaf, >= 3 leaves; uneven: smallest, lower-median and largest leaf, user 2026-11-20). 1000 clients: pfifo, 4 layouts x 2 seeds + the U 0.70 row (2 runs; layout L50 assumed,
 FLAG), no GT-Q, no router trace. 10,000-client column: per 100 simulated seconds, no router trace (its run length is
 not planned).
 
@@ -35,10 +35,16 @@ M = {  # measured, 300 x 335 s
     "build_s": 0.164, "yaml_topo": 29186, "yaml_scen": 71976, "pair_s_close": 2.45 / 40, "closes": 40,
 }
 TRACE300 = M["rt_up_raw"] + M["rt_leaf_raw"]
-LAYOUTS = {"L10": 10, "L50": 50, "L100": 100, "uneven": 50}   # uneven: L50 proxy for the sampled share (FLAG)
+LAYOUTS = {"L10": 10, "L50": 50, "L100": 100, "uneven": None}   # uneven: leaf sizes from stagec_gen.UNEVEN
 
 
 def f_sampled(n, size):
+    """Traced share of the clients (= of the leaf trace bytes, which grow with the traced clients)."""
+    if size is None:   # uneven (user 2026-11-20): the leaves plan.spread_leaves() picks; earlier an L50 proxy
+        import plan
+        import stagec_gen
+        sizes = {f"l{i:03d}": k for i, k in enumerate(stagec_gen.leaf_sizes(n, "uneven"))}
+        return sum(sizes[x] for x in plan.spread_leaves(sizes)) / n
     L = max(1, n // size)
     return min(L, max(3, math.ceil(L / 10))) / L
 

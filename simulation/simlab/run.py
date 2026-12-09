@@ -34,7 +34,7 @@ from quiclab.runtime import node_loopback_ips  # noqa: E402
 
 BINARY = HERE.parent / "third_party" / "ns-3.48" / "build" / "scratch" / "quicsim" / "ns3.48-quicsim-optimized"
 LIB_DIR = HERE.parent / "third_party" / "ns-3.48" / "build" / "lib"
-MIN_FREE_GB = 30
+MIN_FREE_GB = 20                       # disk stop line (30 -> 20 GB: user 2026-11-20)
 
 
 def gtq_health(run_dir: Path) -> str:
