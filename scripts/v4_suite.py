@@ -75,8 +75,15 @@ SMOKE_CALM_S, SMOKE_EVENT_S = 60.0, 90.0            # (S) spec 7.2
 SPEC_HOURS = {"K1": 23.7, "K2": 23.9, "K3": 21.1}   # (S) section 6 budget
 LISTED_VIOLATIONS = {"bw4x12": v3.SPEC_LISTED_VIOLATIONS["bw4x12"]}   # M11 keeps its own s / U (spec 6, K3 M)
 
-BUILDER_KEYS = ("fps", "ip_ratio", "cc", "delays", "delay_scale", "phases", "jitter")
+BUILDER_KEYS = ("fps", "ip_ratio", "cc", "delays", "delay_scale", "phases", "jitter", "gop_ms")
 RUNS = v3.RUNS
+# K6 (user notes 2026-11-26 18:00 / 23:55): GOP length, queue coverage, router chain
+K6_SEED_BASE = 200                                 # (T) seeds 201-203: no seed of an existing run (1-10, held-out 101-105)
+K6_ORDER = ("E1", "E3", "E2", "E4")                # (user) block order: a stop leaves complete blocks
+CHAIN_HOPS = (("r1", "r2"), ("r2", "r3"), ("r3", "switch"))   # T-CHAIN3 hops h1 / h2 / h3, 0 ms each (T: base RTT of T-BASE)
+CHAIN_POS = {"first": 0, "mid": 1, "last": 2}       # which hop is the bottleneck (egress "main", sized as T-BASE)
+# (user 2026-11-27) the two non-bottleneck hops are unshaped (1000 Mb/s, no background, no queue config, as an
+# unshaped "up" of T-UNEVENL / T-PARk); only "main" is shaped
 
 
 # ---------------------------------------------------------------- topologies
@@ -229,6 +236,22 @@ def _build_new(kind: str, variant: str, s: float, U: float, seed: int, opts: dic
                           round(rng.uniform(*LAG_FAR_MS), 1))
             n.leaf_clients(f"switch-{x}", leaf, delays)
         return n.topo(kind, variant, {c: c[0] for c in n.rates}, {c: f"switch-{c[0]}" for c in n.rates})
+    if kind == "chain3":
+        # T-CHAIN3: pub -> r1 -> r2 -> r3 -> switch -> clients (T-BASE clients and access delays). One hop is the
+        # bottleneck "main" at the cell's (s, U) (T-BASE sizing; its background and stimuli enter and leave at that
+        # hop); the other two are unshaped.
+        pos = CHAIN_POS[opts["cong"]]
+        b.router("r1", "r2", "r3")
+        b.switch("switch")
+        b.feed("r1")
+        n.rates.update(dict(v3.CLIENTS_STD))
+        for i, (a, z) in enumerate(CHAIN_HOPS):
+            if i == pos:
+                n.add("main", a, z, list(n.rates))
+            else:
+                n.add(f"h{i + 1}", a, z, list(n.rates), shaped=False)
+        n.leaf_clients("switch", dict(v3.CLIENTS_STD))
+        return n.topo(kind, opts["cong"], {c: "main" for c in n.rates}, {c: "switch" for c in n.rates})
     if kind == "hayes":
         return _build_hayes(n)
     raise ValueError(kind)
@@ -788,7 +811,7 @@ HELD_OUT = [   # spec 6: prepared, NOT run (N1-N5 at DEF on v4 topologies; seeds
 HELD_OUT_SEED_BASE = v3.HELD_OUT_SEED_BASE
 
 # topology identity for the gate's "one CALM per topology" (opts that change the wiring or the sizing)
-TOPO_OPTS = ("rates", "k", "per", "n", "lag", "delays", "noroot")
+TOPO_OPTS = ("rates", "k", "per", "n", "lag", "delays", "noroot", "gop_ms", "cong")
 
 
 def topo_key(c: Cell) -> tuple:
@@ -801,7 +824,8 @@ def topo_name(kind: str, variant: str, o: dict) -> str:
     rates = o.get("rates")
     size = ("" if rates is None else f"n{len(rates)}" if all(c.startswith("sub-") for c in rates) else "sb")
     return "-".join(x for x in (kind, "rev" if (kind == "teacup" and variant == "rev") else "",
-                                *(f"{k}{o[k]}" for k in ("k", "per", "n") if k in o), "lag" if o.get("lag") else "",
+                                *(f"{k}{o[k]}" for k in ("k", "per", "n", "cong") if k in o), "lag" if o.get("lag") else "",
+                                f"gop{o['gop_ms']}" if "gop_ms" in o else "",
                                 size, "w" if "delays" in o else "", "noroot" if o.get("noroot") else "") if x)
 
 
@@ -865,7 +889,38 @@ def smoke_cells() -> list[Cell]:
     return out
 
 
-CAMPAIGNS = {"K1": k1, "K2": k2, "K3": k3}
+def k6() -> list[Cell]:
+    """Campaign K6 (user notes 2026-11-26 18:00 / 23:55): E1 GOP on T-BASE, E2 GOP on T-SPLIT4L, E3 queue coverage of
+    grouping scenarios, E4 router chain. Seeds K6_SEED_BASE + 1..3; run order K6_ORDER, each block complete."""
+    gops = (500, 2000)
+    return [
+        *[Cell("E1", "sburst", f"gop{g}", "base", ("pfifo", "codel", "pie", "red"), seeds=S(3), opts={"gop_ms": g})
+          for g in gops],
+        Cell("E3", "hconc", "f050", "par", ("codel", "fq_codel"), seeds=S(3), opts={"k": 2},
+             note="CoDel + fq_codel for N4 hconc f050 (pfifo only so far)"),
+        Cell("E3", "gsize2", "n8", "splitn", ("codel",), point="EXT", seeds=S(3), opts={"n": 8},
+             note="CoDel for G2 gsize2 n8 (pfifo only so far); EXT as its G2 sibling"),
+        Cell("E3", "huneven", "def", "unevenl", ("fq_codel",), seeds=S(3), note="fq_codel for A6 huneven (pfifo / CoDel so far)"),
+        *[Cell("E2", "hhier", f"gop{g}", "split4l", PC, seeds=S(3), opts={"gop_ms": g}) for g in gops],
+        *[Cell("E4", "sburst", f"chain-{p}", "chain3", PC, seeds=S(3), opts={"cong": p}) for p in CHAIN_POS],
+    ]
+
+
+def k6_smoke_cells() -> list[Cell]:
+    """K6 code checks (user 2026-11-26 23:55), outside the campaign: a 60 s CALM per new GOP on T-BASE (sender log
+    must show the requested GOP) and a 90 s persist surge on T-CHAIN3 with the middle hop congested (only that hop
+    may build a queue)."""
+    return [*[Cell("SMOKE", "s-calm", f"gop{g}", "base", ("pfifo",), seeds=(1,), opts={"gop_ms": g}) for g in (500, 2000)],
+            *[Cell("SMOKE", "g-persist", f"chain-{p}", "chain3", ("pfifo",), seeds=(1,), opts={"cong": p}) for p in CHAIN_POS],
+            # phase-lock follow-up (2026-11-27): 120 s CALM (the gate's length) on another seed, GOP 500 and default
+            *[Cell("SMOKE", "calm", f"phase-{v}", "base", ("pfifo",), seeds=(2,), opts=o)
+              for v, o in (("gop500", {"gop_ms": 500}), ("gop1000", {}))],
+            # fq_codel on the two E3 topologies that never ran it (2026-11-27): 60 s CALM each
+            Cell("SMOKE", "s-calm", "fq-unevenl", "unevenl", ("fq_codel",), seeds=(3,)),
+            Cell("SMOKE", "s-calm", "fq-par-k2", "par", ("fq_codel",), seeds=(3,), opts={"k": 2})]
+
+
+CAMPAIGNS = {"K1": k1, "K2": k2, "K3": k3, "K6": k6}
 K3_LAST = ("L7",)   # (user, 2026-11-16) T-HAYES blocks: after every other K3 run, "health unverified" in the manifest
 
 
@@ -1070,7 +1125,7 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan-only", action="store_true")
     mode.add_argument("--run", action="store_true")
-    ap.add_argument("--set", choices=sorted(CAMPAIGNS), help="campaign K1, K2 or K3")
+    ap.add_argument("--set", choices=sorted(CAMPAIGNS), help="campaign K1, K2, K3 or K6 (with --smoke: the K6 code checks)")
     ap.add_argument("--smoke", action="store_true", help="the smoke plan (spec 7.2) instead of a campaign")
     ap.add_argument("--held-out", action="store_true", help="N1-N5 at DEF (prepared; do not run before the freeze)")
     ap.add_argument("--campaign", type=Path, help="campaign folder (resume); default a new .runs/<ts>_v4-<set>")
@@ -1078,8 +1133,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--nmax", type=int, default=None, help="K1: n_max from the smoke (nmax.json); plan-only default 40")
     a = ap.parse_args(argv)
     if a.smoke:
-        kdir = a.campaign or RUNS / f"{datetime.datetime.now():%Y-%m-%d_%H%M}_v4-smoke"
-        plans = plan_all(kdir / "_gen", smoke_cells(), "smoke")
+        k6s = a.set == "K6"
+        kdir = a.campaign or RUNS / f"{datetime.datetime.now():%Y-%m-%d_%H%M}_v4-{'K6-' if k6s else ''}smoke"
+        plans = (plan_all(kdir / "_gen", k6_smoke_cells(), "K6-smoke", seed_base=K6_SEED_BASE + 90) if k6s
+                 else plan_all(kdir / "_gen", smoke_cells(), "smoke"))
         if a.only:
             plans = [p for p in plans if any(x in p.name for x in a.only.split(","))]
         for p in plans:
@@ -1121,8 +1178,11 @@ def main(argv: list[str]) -> int:
     cells = CAMPAIGNS[a.set](nmax) if a.set == "K1" else CAMPAIGNS[a.set]()
     kdir = a.campaign or RUNS / f"{datetime.datetime.now():%Y-%m-%d_%H%M}_v4-{a.set}"
     gen = kdir / "_gen"
-    gate = plan_all(gen, gate_cells(cells), a.set)
-    plans = plan_all(gen, cells, a.set)
+    sb = K6_SEED_BASE if a.set == "K6" else 0
+    gate = plan_all(gen, gate_cells(cells), a.set, seed_base=sb)
+    plans = plan_all(gen, cells, a.set, seed_base=sb)
+    if a.set == "K6":   # block by block (user): E1, E3, E2, E4, each block's repetitions together
+        plans = [p for b in K6_ORDER for p in plans if p.cell.block == b]
     last = [p for p in plans if a.set == "K3" and p.cell.block in K3_LAST]
     plans = [p for p in plans if p not in last] + last
     for p in gate + plans:
