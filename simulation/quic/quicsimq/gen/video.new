@@ -1,0 +1,33 @@
+  std::vector<std::unique_ptr<QFlow>> flows;
+  const std::string pub = vp.str("pub");
+  auto server = CreateObject<QuicVideoServer>(qc, uint32_t(ofType("video").size()) + 1);
+  net.nodes.at(pub)->AddApplication(server);
+  server->create(net.nodes.at(pub));
+  server->SetStartTime(Seconds(0));
+  server->SetStopTime(end);
+  for (const Record* v : ofType("video")) {
+    auto f = std::make_unique<QFlow>();
+    f->index = uint32_t(flows.size());
+    f->sid = v->str("sid");
+    f->rateKbps = uint32_t(v->i64("rate_kbps"));
+    f->phaseMs = uint32_t(v->i64("phase_ms"));
+    f->subIp = net.addr.at(f->sid);
+    f->subPort = uint16_t(v->i64("port"));
+    if (v->str("pub") != pub) throw std::runtime_error("one publisher expected");
+    VideoConfig fc = vc;   // per-client -pkts / -pktacks (stage C sampling); default: the global flag
+    fc.pktLog = v->i64("pkt_log", vc.pktLog ? 1 : 0) != 0;
+    const double join = v->num("join_s");
+    const double leave = v->num("leave_s", -1);
+    // Initial clients connect before the stream starts (testbed: before the epoch); the client opens the connection.
+    const Time connectAt = join > 0 ? clk.epoch + Seconds(join) : clk.epoch - Seconds(run.num("connect_lead_s"));
+    auto cl = CreateObject<QuicVideoClient>(f.get(), fc, qc, net.addr.at(pub), vc.video.fps, connectAt,
+                                            uint32_t(v->i64("delack_count", run.i64("delack_count"))),
+                                            MilliSeconds(v->num("delack_ms", run.num("delack_ms"))));
+    net.nodes.at(f->sid)->AddApplication(cl);
+    cl->SetStartTime(Seconds(0));
+    cl->SetStopTime(end);
+    server->add(std::make_unique<QuicFlowSender>(f.get(), fc, leave >= 0 ? clk.epoch + Seconds(leave) : Time(0),
+                                                 server->transport()));
+    flows.push_back(std::move(f));
+  }
+

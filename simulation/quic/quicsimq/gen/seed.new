@@ -1,0 +1,3 @@
+  if (qc.ack != "picoquic" && qc.ack != "plan") throw std::runtime_error("--qack must be picoquic or plan");
+  picoquic_public_random_seed_64(uint64_t(run.i64("seed")), 1);   // picoquic's own draws (BBR, ...) from the run seed
+  quicsim::qrand::seed(uint64_t(run.i64("seed")));                // and its "crypto" draws (video_quic.h qrand)

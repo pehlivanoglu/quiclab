@@ -1,0 +1,23 @@
+NS_OBJECT_ENSURE_REGISTERED(TcpBbrObs);
+TypeId TcpBbrObs::GetTypeId() {
+  static TypeId tid =
+      TypeId("quicsim::TcpBbrObs").SetParent<TcpBbr>().SetGroupName("Internet").AddConstructor<TcpBbrObs>();
+  return tid;
+}
+
+// Read-only access to TcpBbr's private bandwidth filter (explicit instantiation may
+// name private members; no ns-3 source is changed).
+namespace {
+struct BwFilterTag {
+  using type = TcpBbr::MaxBandwidthFilter_t TcpBbr::*;
+  friend type get(BwFilterTag);
+};
+template <typename Tag, typename Tag::type M>
+struct Rob {
+  friend typename Tag::type get(Tag) { return M; }
+};
+template struct Rob<BwFilterTag, &TcpBbr::m_maxBwFilter>;
+}  // namespace
+
+uint64_t TcpBbrObs::bwBps() const { return (this->*get(BwFilterTag{})).GetBest().GetBitRate(); }
+

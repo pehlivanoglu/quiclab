@@ -1,0 +1,69 @@
+diff --git a/picoquic/frames.c b/picoquic/frames.c
+index 3e1dd469..dda6384a 100644
+--- a/picoquic/frames.c
++++ b/picoquic/frames.c
+@@ -2982,6 +2982,12 @@ uint64_t picoquic_compute_ack_delay_max(picoquic_cnx_t* cnx, uint64_t rtt, uint6
+ void picoquic_compute_ack_gap_and_delay(picoquic_cnx_t* cnx, uint64_t rtt, uint64_t remote_min_ack_delay,
+     uint64_t data_rate, uint64_t* ack_gap, uint64_t* ack_delay_max)
+ {
++    if (cnx->fixed_ack_gap > 0) {
++        /* quiclab simulation patch: fixed receiver ACK policy (picoquic_set_fixed_ack_policy) */
++        *ack_gap = cnx->fixed_ack_gap;
++        *ack_delay_max = cnx->fixed_ack_delay;
++        return;
++    }
+     uint64_t nb_packets = picoquic_compute_packets_in_window(cnx, data_rate);
+ 
+     *ack_delay_max = picoquic_compute_ack_delay_max(cnx, rtt, remote_min_ack_delay);
+diff --git a/picoquic/picoquic.h b/picoquic/picoquic.h
+index 424fdecb..d41e3df9 100644
+--- a/picoquic/picoquic.h
++++ b/picoquic/picoquic.h
+@@ -779,6 +779,8 @@ int picoquic_set_default_tp(picoquic_quic_t* quic, picoquic_tp_t* tp);
+ picoquic_tp_t const* picoquic_get_default_tp(picoquic_quic_t* quic);
+ /* Set default value of a scalar transport parameter in quic context */
+ int picoquic_set_default_tp_value(picoquic_quic_t* quic, uint64_t tp_type, uint64_t tp_value);
++/* quiclab simulation patch: fixed receiver ACK policy, ack_gap 0 = off (quicctx.c) */
++void picoquic_set_fixed_ack_policy(picoquic_cnx_t* cnx, uint64_t ack_gap, uint64_t ack_delay_us);
+ /* Set the transport parameters per connection */
+ void picoquic_set_transport_parameters(picoquic_cnx_t * cnx, picoquic_tp_t const * tp);
+ /* Get the transport parameters per connection */
+diff --git a/picoquic/picoquic_internal.h b/picoquic/picoquic_internal.h
+index 9243eb48..ae0582b4 100644
+--- a/picoquic/picoquic_internal.h
++++ b/picoquic/picoquic_internal.h
+@@ -1560,6 +1560,9 @@ typedef struct st_picoquic_cnx_t {
+     uint64_t ack_frequency_sequence_remote;
+     uint64_t ack_gap_remote;
+     uint64_t ack_delay_remote;
++    /* quiclab simulation patch: fixed receiver ACK policy, 0 = off (unmodified picoquic) */
++    uint64_t fixed_ack_gap;
++    uint64_t fixed_ack_delay;
+     uint64_t ack_reordering_threshold_remote;
+ 
+     /* Copies of packets received too soon */
+diff --git a/picoquic/quicctx.c b/picoquic/quicctx.c
+index 03497570..eafa86e6 100644
+--- a/picoquic/quicctx.c
++++ b/picoquic/quicctx.c
+@@ -5534,3 +5534,20 @@ void picoquic_debug_multithread_check(picoquic_quic_t* quic)
+     }
+ }
+ #endif
++
++/* quiclab simulation patch: fixed receiver ACK policy. With ack_gap > 0 the connection acknowledges after ack_gap
++ * ack-eliciting packets or ack_delay_us after the oldest unacknowledged one, whatever the rate or RTT; ack_gap = 0
++ * restores picoquic's own adaptive policy. Meant for receivers that do not negotiate the ack-frequency extension
++ * (local min_ack_delay transport parameter 0), so the peer cannot override it. */
++void picoquic_set_fixed_ack_policy(picoquic_cnx_t* cnx, uint64_t ack_gap, uint64_t ack_delay_us)
++{
++    cnx->fixed_ack_gap = ack_gap;
++    cnx->fixed_ack_delay = ack_delay_us;
++    if (ack_gap > 0) {
++        cnx->ack_gap_remote = ack_gap;
++        cnx->ack_delay_remote = ack_delay_us;
++        cnx->max_ack_gap_remote = ack_gap;
++        cnx->max_ack_delay_remote = ack_delay_us;
++        cnx->min_ack_delay_remote = ack_delay_us;
++    }
++}

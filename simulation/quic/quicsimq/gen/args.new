@@ -1,0 +1,4 @@
+  QuicConfig qc;
+  cmd.AddValue("cc", "picoquic congestion controller", qc.cc);
+  cmd.AddValue("qack", "client ACK policy: picoquic (unmodified) or plan (fixed: the plan's delack_count / delack_ms)",
+               qc.ack);
