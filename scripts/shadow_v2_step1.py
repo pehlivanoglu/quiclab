@@ -146,16 +146,41 @@ def ticks_for(run: d.Run, sid: str, dump: Path, code: np.ndarray, rendition_bps:
     if n >= win:
         R[win - 1:] = r1s
     F4 = np.where(R >= MIN_R_BYTES, P / R - base / 1000, np.nan)  # seconds: R = bytes delivered in the last 1 s
-    # F5: sends shifted by base (observed when their fate is known), packets ~ bytes / PKT.
+    # F5: packets sent, shifted by base (observed when their fate is known). Counted one by one from the sender's
+    # per-packet log <sub>-pkts.csv (user decision 2026-12-01); runs without that log (the 1000-client simulation
+    # runs) fall back to sent bytes / PKT. n_src records which rule made the column.
     shift = np.nan_to_num(base, nan=np.nanmedian(base) if np.isfinite(np.nanmedian(base)) else 0.0) / 1000
-    t_obs = t_sent + np.interp(t_sent, edges[1:], shift)
-    k_s = np.clip(np.searchsorted(edges, t_obs, side="right") - 1, 0, n - 1)
-    n_pk = np.bincount(k_s, weights=sent_bytes / PKT, minlength=n)
+    t_pk = packet_send_times(run, sid)
+    if t_pk is not None:
+        t_obs = t_pk + np.interp(t_pk, edges[1:], shift)
+        k_s = np.clip(np.searchsorted(edges, t_obs, side="right") - 1, 0, n - 1)
+        n_pk = np.bincount(k_s, minlength=n).astype(float)
+        n_src = "pkts"
+    else:
+        t_obs = t_sent + np.interp(t_sent, edges[1:], shift)
+        k_s = np.clip(np.searchsorted(edges, t_obs, side="right") - 1, 0, n - 1)
+        n_pk = np.bincount(k_s, weights=sent_bytes / PKT, minlength=n)
+        n_src = "bytes/1200"
     df = pd.DataFrame({"t": edges[1:], "F1": F1, "F2": F2, "F3": F3, "F4": F4, "n": n_pk, "l": lost, "base": base,
                        "P": P, "P_min": p_min, "d": dk, "rate": rate, "d0": rendition_bps * WIRE, "R": R, "masked": masked, "no_data": no_data, "acks": cnt,
-                       "srtt": srtt, "probe_rtt": probe_rtt, "gt3": tick_code})
+                       "srtt": srtt, "probe_rtt": probe_rtt, "gt3": tick_code, "n_src": n_src})
     df.loc[df.no_data, FEATS] = np.nan
     return df
+
+
+def packet_send_times(run: d.Run, sid: str):
+    """send times (s, run clock) of every packet in <sub>-pkts.csv (or .csv.zst); None when the run has no such log"""
+    import io
+    import subprocess
+    f = run.sender_file(sid, "pkts")
+    if f.exists():
+        x = pd.read_csv(f, usecols=["send_mono_us"])
+    elif f.with_name(f.name + ".zst").exists():
+        raw = subprocess.run(["zstd", "-dcq", str(f.with_name(f.name + ".zst"))], capture_output=True, check=True).stdout
+        x = pd.read_csv(io.BytesIO(raw), usecols=["send_mono_us"])
+    else:
+        return None
+    return np.sort((x["send_mono_us"].to_numpy() * 1000 - run.epoch_mono_ns) / 1e9)
 
 
 def tick_s(run: d.Run) -> float:

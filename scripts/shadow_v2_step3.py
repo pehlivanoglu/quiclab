@@ -48,9 +48,9 @@ import shadow_v2_step1 as s1  # noqa: E402
 
 ROOT, OUT, T = s1.ROOT, s1.OUT, s1.T
 F3_W = 30
-# Step 2 rule (10 % of the median end-of-run EWMA sigma over pfifo-r1 flows), EWMA, 33 ms (F3 = W_g 30 variant).
-# F4 re-derived after its unit fix (drain time was P * 8 / R with R in bytes, 8x too large): 0.0634 -> 0.0079.
-FLOORS = {"F1": 0.4713, "F2": 0.6280, "F3": 0.0066, "F4": 0.0079}
+# Sigma floors (user decision 2026-12-01, R/fl1.md): round values, 1 ms for F1, F2 and F4 (F4 in s); F3 is not in
+# the v3 sum. Callers set the same values from shadow_v2_frozen.FROZEN.
+FLOORS = {"F1": 1.0, "F2": 1.0, "F3": 0.0066, "F4": 0.001}
 FEATURES = ("F1", "F2", "F3", "F5")
 VARIANTS = ("keep", "reset")  # G across probe_rtt
 DELTA, Z_MAX, TAU_S, T_WARM_S, S_FREEZE, LAG_S = 2.0, 4.0, 60.0, 3.0, 0.125, 1.0
@@ -114,6 +114,12 @@ for _base, _fixed in (("fuse d: s1+s2+s3+sL", False), ("fuse d fixed", True)):
 T_RB_S = 1.0
 SHRINK = 0.5  # covariance shrinkage toward the diagonal (spec section 8)
 LOSS_FLOOR = 1e-3  # 0.1 % loss: numerical floor of the loss-rate sigma
+# Fused loss-rate window in intervals (user decision 2026-11-30, R/w23-main.md: slope and loss both over the last 2
+# intervals; the slope F2 = F1[k] - F1[k-2] was already 2 intervals).
+LOSS_W_FUSE = 2
+# Loss gate window in intervals: a positive loss term counts only if z(F1) >= 1 in one of the last LOSS_GATE_W
+# intervals (user decision 2026-12-01; was the last 3, k-2..k).
+LOSS_GATE_W = 2
 # F3's rate normaliser d_k (EWMA tau 10 s of the delivered rate, from the rendition x 1.03) is updated only on
 # the detector's own quiet ticks (score < S_FREEZE over the trailing 1 s), not masked, with data. The Step 1
 # tick files also carry a "d" frozen on GT3 CONGESTED (a truth leak, Step 1 stand-in); CAUSAL_D = False
@@ -145,7 +151,7 @@ def run_cusum(df: pd.DataFrame, feature: str, g_ref: float | None, reset_probe: 
     kind, param = LOSS.get(feature, (None, None))
     fuse = param if kind == "fuse" else None
     if kind in ("rate", "fuse"):
-        w = max(1, int(round((param if kind == "rate" else 0.1) / T)))
+        w = LOSS_W_FUSE if kind == "fuse" else max(1, int(round(param / T)))
         cl, cs = np.concatenate(([0.0], np.cumsum(lost))), np.concatenate(([0.0], np.cumsum(sent)))
         idx = np.arange(1, n + 1)
         lo = np.maximum(0, idx - w)
@@ -223,7 +229,7 @@ def run_cusum(df: pd.DataFrame, feature: str, g_ref: float | None, reset_probe: 
                 zc_now[f] = 0.0
         zc1_hist[k], zc3_hist[k] = zc_now["F1"], zc_now["F3"]
         if kind in ("rate", "fuse"):
-            j0 = max(0, k - 2)
+            j0 = max(0, k - LOSS_GATE_W + 1)
             growth = any(s_f["F2"][j] > 0 or s_f["F3"][j] > 0 for j in range(j0, k + 1))
             z1w = zc1_hist[j0:k + 1]
             z1max = float(np.nanmax(z1w)) if np.isfinite(z1w).any() else -math.inf
@@ -371,6 +377,8 @@ def d_unfrozen(df: pd.DataFrame) -> np.ndarray:
 
 def load_flow(f: Path) -> pd.DataFrame:
     df = pd.read_csv(f)
+    if "n_src" not in df:          # tick files made before 2026-12-01 count sent packets as bytes / 1200
+        raise RuntimeError(f"stale tick file (sent packets as bytes / 1200; rebuild with shadow_v2_step1): {f}")
     causal = CAUSAL_D and "rate" in df
     df["F3"] = f3_of(df["P"].to_numpy(), d_unfrozen(df) if causal else df.d.to_numpy(), tick_of(df))
     return df
