@@ -30,10 +30,11 @@ HERE = Path(__file__).resolve().parent
 QUICLAB = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import fastscore  # noqa: E402
+import paths  # noqa: E402  (quiclab first, else the external disk; user 2026-11-21)
 
 B2 = QUICLAB / "simulation" / "runs" / "stageB2-applimited"
 ROWS = QUICLAB / "reports" / "sim-stageB2-applimited"
-RUN300 = QUICLAB / "simulation" / "runs" / "scale300" / "sim-Cs-G1-sburst-n300-pfifo-r1"
+RUN300 = paths.resolve(QUICLAB / "simulation" / "runs" / "scale300" / "sim-Cs-G1-sburst-n300-pfifo-r1")
 SKIP = {"router-trace"}
 
 

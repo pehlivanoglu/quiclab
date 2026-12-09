@@ -281,8 +281,10 @@ What the offline detector / grouping pipeline uses that an online system at that
   - SETS's own E0 events (alarms in arrival order, close 1.3 s after the first aligned onset);
   - NPR-B's past-fitted null;
   - ground truth: whole-run, but used for scoring only.
-- **To fix (user decision 2026-11-19, OPEN; to be done once the emulation runs that lock heavy work have finished,
-  and before stage C):** the grouping's onset alignment uses each flow's **whole-run** minimum RTT
+- **Fixed 2026-11-20 (user decision 2026-11-19; report reports/sim-minrtt-fix/README.md):** each onset is now
+  aligned with the running minimum RTT at its alarm time (a meta record before every onset). Gate: 0 of 6,432 B2
+  simulation onsets changed; 1,555 of 3,223 testbed counterpart onsets moved earlier by p50 6.5 us, max 0.32 ms; one
+  SETS event fewer in one testbed run. Before the fix: the grouping's onset alignment used each flow's **whole-run** minimum RTT
   (scripts/grouping_adapter.py:265, FlowMeta.mrtt). An online system knows only the minimum up to the alarm.
   - Fix: the running minimum at each onset's alarm time.
   - The code is in scripts/ (frozen, shared with the testbed scoring), so testbed and simulation change together.

@@ -17,22 +17,34 @@ from pathlib import Path
 
 def write(rd: Path) -> None:
     import stageb_compare  # noqa: F401  (sys.path for scripts/ and the SETS low-threshold folder)
+    import r1
+    write_from(rd, *r1.onsets_at(rd, r1.LEVELS["T100"]))
+
+
+def write_from(rd: Path, cfg, records, onsets) -> dict:
+    """The two event files from given onset records (whole run, or the slices merged by slices.py); wall time of
+    the two grouping parts (E0 replay, E1 forming) returned in seconds."""
+    import time
+
+    import stageb_compare  # noqa: F401
     import det_eval as d
     import grouping_score as gs
-    import r1
     import sets300_diag as sd
     from grouping.sets_engine import replay_records
 
     run = d.Run(rd)
-    cfg, records, onsets = r1.onsets_at(rd, r1.LEVELS["T100"])
     e0 = []
 
     def on_close(eng, e):
         e0.append({"t0": e.t0, "close": eng.now,
                    "members": [[m.flow, m.t_al, m.t_arrival] for m in e.members if m.flow != gs.CTRL]})
 
+    t0 = time.perf_counter()
     replay_records(records, cfg, on_close=on_close)
+    t1 = time.perf_counter()
     clients = sorted(s for s in run.subs if s != gs.CTRL)
     e1 = sd.e1_events(rd, run, cfg, records, onsets, clients)
+    t2 = time.perf_counter()
     (rd / "sim" / "events-E0.json").write_text(json.dumps(e0))
     (rd / "sim" / "events-E1-0.5.json").write_text(json.dumps(e1))
+    return {"e0_replay_s": t1 - t0, "e1_form_s": t2 - t1, "e0": len(e0), "e1": len(e1)}

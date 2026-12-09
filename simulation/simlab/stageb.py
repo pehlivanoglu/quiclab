@@ -61,7 +61,8 @@ CELLS = [
 
 
 def runs(ack: str = "matched", run_set: str = "applimited") -> list[tuple[str, Path, Path, int]]:
-    OUT = OUT_OF[(run_set, ack)]
+    import paths   # quiclab first, else the external disk (user 2026-11-21)
+    OUT = paths.resolve(OUT_OF[(run_set, ack)])
     out = []
     for block, scen, queues in CELLS:
         for q in queues:
@@ -114,8 +115,8 @@ def main(argv: list[str]) -> None:
         if (sim / "sim" / "scored.json").exists():
             continue
         free = shutil.disk_usage("/").free / 1e9
-        if free < 30:
-            sys.exit(f"free disk {free:.0f} GB < 30 GB: stopping before {name}")
+        if free < 20:   # disk stop line (30 -> 20 GB: user 2026-11-20)
+            sys.exit(f"free disk {free:.0f} GB < 20 GB: stopping before {name}")
         if sim.exists() and not (sim / "sim" / "meta.json").exists():
             shutil.rmtree(sim)  # incomplete earlier attempt of this run (simulation output only)
         t0 = time.time()

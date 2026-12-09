@@ -28,6 +28,9 @@ Items (each ok / not ok, with its values):
                      bottleneck egress (router-metrics offered bytes, [start + 0.5 s, end]) against the plan:
                      U_e x C_e + the window's extra (+ the extras of windows on the same egress covering the whole
                      interval; a window partly overlapped on its egress is skipped and counted)
+  9 disconnects      (user 2026-11-20) REPORTED ONLY, never ok / not ok: clients that stopped receiving before their
+                     planned end, never received, or whose transport logged a close (disconnects.py); which, when,
+                     cause as far as the transport records it, absent share, recovered stalls
 
 NOT covered (state this in every report that uses this check): per-packet service intervals and jitter (item 3 is
 at 25 ms resolution), and per-packet egress identity (which packet left which egress; item 4 is per-flow totals and
@@ -258,9 +261,15 @@ def item_stimulus_load(rd: Path) -> dict:
             "n_out": len(bad)}
 
 
+def item_disconnects(rd: Path) -> dict:
+    import disconnects
+    return disconnects.summary(disconnects.scan(rd))   # ok None: reported, never a failure (user 2026-11-20)
+
+
 ITEMS = {"1_completeness": item_completeness, "2_accounting": item_accounting, "3_service_rate": item_service,
          "4_sender_records": item_sender, "5_load_share": item_load_share, "6_events_vs_plan": item_events,
-         "7_drops_elsewhere": item_drops_elsewhere, "8_stimulus_load": item_stimulus_load}
+         "7_drops_elsewhere": item_drops_elsewhere, "8_stimulus_load": item_stimulus_load,
+         "9_disconnects": item_disconnects}
 
 
 def check(rd: Path) -> dict:
@@ -286,7 +295,9 @@ def main(argv: list[str]) -> int:
         Path(argv[argv.index("--json") + 1]).write_text(json.dumps(res, indent=1, default=str) + "\n")
     state = "ok" if res["ok"] else "INVALID"
     fails = [k for k, v in res.items() if k != "ok" and v["ok"] is False]
+    d = res.get("9_disconnects", {})
     print(f"health-lite: {state}" + (f"; failing: {', '.join(fails)}" if fails else "")
+          + (f"; disconnects (reported): {d.get('disconnected')} of {d.get('clients')}" if "disconnected" in d else "")
           + "; not covered: per-packet service intervals / jitter, per-packet egress identity")
     return 0 if res["ok"] else 1
 
