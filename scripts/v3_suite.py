@@ -149,8 +149,10 @@ class Builder:
 
     def __init__(self, fps: int = 30, ip_ratio: float = 4.0, cc: str = "bbr", seed: int = 1,
                  delays: tuple[float, ...] = NARROW_MS, delay_scale: float = 1.0, phases: str = "sync",
-                 jitter: str | None = None):
+                 jitter: str | None = None, gop_ms: int | None = None):
         self.pub = {"cc_algo": cc, "fps": fps, "ip_ratio": ip_ratio, "seed": seed}
+        if gop_ms is not None:   # (v4-K6, 2026-11-26) GOP length; absent = the server default 1000 ms
+            self.pub["gop_ms"] = int(gop_ms)
         self.subs: dict[str, dict] = {}
         self.routers: list[str] = []
         self.switches: list[str] = []
