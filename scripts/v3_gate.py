@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -264,6 +265,12 @@ def check_surge(rd: Path, plan: dict, wins: list[dict]) -> dict:
     return {"ok": bool(ok), "windows": out}
 
 
+def gop_s(run) -> float:
+    """GOP length of the run's publisher in seconds (topology gop_ms; absent = the server default 1000 ms)."""
+    pub = next(iter(run.topology["publishers"].values()))
+    return float(pub.get("gop_ms", 1000)) / 1000
+
+
 def check_phase_lock(rd: Path, plan: dict) -> dict:
     run = d.Run(rd)
     per: dict[str, list[Path]] = defaultdict(list)
@@ -285,11 +292,11 @@ def check_phase_lock(rd: Path, plan: dict) -> dict:
         spec = np.abs(np.fft.rfft(bins - bins.mean())) ** 2
         freq = np.fft.rfftfreq(len(bins), 0.005)
         res = {}
-        for f0 in (1.0, 30.0):
+        for f0 in (1.0 / gop_s(run), 30.0):   # keyframe rate (1 / GOP; 1 Hz at the default GOP) and the frame rate
             i = int(np.argmin(np.abs(freq - f0)))
             near = (np.abs(freq - f0) <= 0.5) & (np.abs(np.arange(len(freq)) - i) > 1)
             ratio = float(spec[i - 1:i + 2].max() / np.median(spec[near])) if near.any() else float("nan")
-            res[f"{f0:g}Hz"] = round(ratio, 2)
+            res[f"{f0:g}Hz"] = round(ratio, 2)   # key "1Hz" at the default GOP, as before
             ok &= ratio <= PEAK_FACTOR
         out[egress] = res
     return {"ok": bool(ok), "peak_over_median": out}
@@ -297,7 +304,7 @@ def check_phase_lock(rd: Path, plan: dict) -> dict:
 
 def keyframe_peaks(rd: Path, plan: dict, wins: list[dict]) -> dict:
     """Queue delay (5 ms queue CSV, backlog / C_e) in the 200 ms after each keyframe (phase 0: whole
-    seconds of the stream), calm time only: p50 / p90 / max of the per-keyframe peaks, per egress."""
+    GOPs of the stream), calm time only: p50 / p90 / max of the per-keyframe peaks, per egress."""
     run = d.Run(rd)
     busy = [(w["start"] - CALM_MARGIN_S, w["end"] + CALM_MARGIN_S) for w in wins]
     csvs = _egress_csv(run)
@@ -311,7 +318,8 @@ def keyframe_peaks(rd: Path, plan: dict, wins: list[dict]) -> dict:
         t = np.array([run.t_mono_us(v / 1000) for v in r.timestamp_mono_ns])
         q = r.queue_backlog_bytes.values * 8 / (e["C_e_mbps"] * 1e6) * 1000
         peaks = []
-        for k in range(int(d.WARMUP_S) + 10, int(run.duration) - 2):
+        g = gop_s(run)   # keyframes at multiples of the GOP (phase 0); whole seconds at the default GOP
+        for k in np.arange(math.ceil((d.WARMUP_S + 10) / g) * g, int(run.duration) - 2, g):
             if any(a <= k + PEAK_WINDOW_S and k <= b for a, b in busy):
                 continue
             m = (t >= k) & (t < k + PEAK_WINDOW_S)
