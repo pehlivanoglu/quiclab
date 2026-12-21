@@ -126,6 +126,19 @@ def main(argv: list[str]) -> None:
             "build": build_id()}
     (a.sim_run / "sim" / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     print(json.dumps(meta))
+    paper_truths(a.sim_run)
+
+
+def paper_truths(run_dir: Path) -> None:
+    """gt-flowbot and gt-hayes (quiclab/truth) into the run folder (user decision 2026-12-17: every run).
+    A failure is reported and never fails the run."""
+    try:
+        sys.path.insert(0, str(HERE.parents[1]))
+        from truth import gt_flowbot, gt_hayes
+        gt_flowbot.write(run_dir)
+        gt_hayes.write(run_dir)
+    except Exception as e:  # noqa: BLE001 - the simulation itself is complete; report and go on
+        print(f"paper ground truths failed: {e!r}", file=sys.stderr)
 
 
 if __name__ == "__main__":
