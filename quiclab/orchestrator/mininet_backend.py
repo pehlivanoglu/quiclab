@@ -299,6 +299,7 @@ class MininetBackend:
             except Exception as e:  # net.stop() can throw on partial state
                 _log.warning("net.stop() raised during teardown: %s", e)
             _gtq_health(topology, scenario, record, gtq_on, gtq_tracers, gtq_errors, info)
+            _paper_truths(run_dir, info)
             _hand_back_run_dir(run_dir)
         return record
 
@@ -965,6 +966,19 @@ def _stop_gtq_tracers(tracers: list[router_trace.Tracer]) -> None:
             router_trace.stop(tracer)
     except Exception as e:  # noqa: BLE001
         _log.warning("GT-Q tracer stop failed: %r", e)
+
+
+def _paper_truths(run_dir: Path, info) -> None:
+    """gt-flowbot and gt-hayes (quiclab/truth) into the run folder (user decision 2026-12-17: every run).
+    A failure is logged and never fails the run."""
+    try:
+        from truth import gt_flowbot, gt_hayes
+        gt_flowbot.write(run_dir)
+        gt_hayes.write(run_dir)
+        info("*** paper ground truths written: gt-flowbot, gt-hayes\n")
+    except Exception as e:  # noqa: BLE001 - the run itself is complete; report and go on
+        _log.warning("paper ground truths failed: %r", e)
+        info(f"*** paper ground truths failed: {e!r}\n")
 
 
 def _gtq_health(topology: TopologyConfig, scenario: Scenario, record: RunRecord, on: bool,
