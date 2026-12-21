@@ -244,3 +244,51 @@ def test_jitter_distribution_and_order_keeping_reach_netem():
     assert "distribution" not in plain and "rate" not in plain
     with pytest.raises(ValueError):
         DirectionSpec(delay_ms=20, jitter_keep_order=True)
+
+
+def test_htb_burst_unchanged_up_to_122_mbit():
+    for mbps in (1, 50, 100, 122.88):
+        cmds = shaping_commands("r1-eth0", DirectionSpec(bandwidth_mbps=mbps))
+        assert cmds[1].endswith(" burst 15k quantum 1500"), cmds[1]
+
+
+def test_htb_burst_scales_to_1ms_above_122_mbit():
+    cmds = shaping_commands("r1-eth0", DirectionSpec(bandwidth_mbps=883))
+    # 883e6 / 8 * 0.001 = 110375 B -> 108 kB (1024 B units, rounded up)
+    assert cmds[1] == ("tc class add dev r1-eth0 parent 5: classid 5:1 htb "
+                       "rate 883mbit ceil 883mbit burst 108k cburst 108k quantum 1500")
+
+
+def test_truncnormal_jitter_runs_tc_with_the_shipped_table():
+    from quiclab.orchestrator import netem_dist
+    spec = DirectionSpec(delay_ms=45, jitter_ms=5, jitter_distribution="truncnormal", jitter_keep_order=True)
+    cmds = shaping_commands("r1-eth0", spec)
+    assert cmds == [f"TC_LIB_DIR={netem_dist.DIR} tc qdisc replace dev r1-eth0 root handle 10: "
+                    "netem delay 45ms 5ms distribution truncnormal rate 10gbit limit 50000"]
+    assert (netem_dist.DIR / "truncnormal.dist").is_file()
+    # other distributions keep the system table and the plain command
+    plain = shaping_commands("r1-eth0", DirectionSpec(delay_ms=45, jitter_ms=5, jitter_distribution="normal"))
+    assert plain[0].startswith("tc qdisc replace")
+
+
+def test_truncnormal_live_change_keeps_the_table_dir():
+    from quiclab.orchestrator import netem_dist
+    before = DirectionSpec(delay_ms=45, jitter_ms=5, jitter_distribution="truncnormal")
+    after = DirectionSpec(delay_ms=45, jitter_ms=10, jitter_distribution="truncnormal")
+    cmds = live_shaping_commands("r1-eth0", before, after)
+    assert cmds == [f"TC_LIB_DIR={netem_dist.DIR} tc qdisc change dev r1-eth0 root handle 10: "
+                    "netem delay 45ms 10ms distribution truncnormal limit 50000"]
+
+
+def test_truncnormal_table_is_bounded_symmetric_and_matches_the_generator():
+    from statistics import NormalDist, pstdev
+    from quiclab.orchestrator import netem_dist
+    shipped = [int(x) for line in (netem_dist.DIR / "truncnormal.dist").read_text().splitlines()
+               if not line.startswith("#") for x in line.split()]
+    assert shipped == netem_dist.truncnormal_table()
+    assert len(shipped) == 4096 and shipped == sorted(shipped)
+    assert max(abs(v) for v in shipped) <= 3 * netem_dist.SCALE
+    assert shipped == [-v for v in reversed(shipped)]
+    sd = pstdev(shipped) / netem_dist.SCALE        # truncated at +-3 sigma: ~0.986
+    assert 0.97 < sd < 0.995
+    assert abs(NormalDist().inv_cdf(0.75) - shipped[3072] / netem_dist.SCALE) < 0.01
