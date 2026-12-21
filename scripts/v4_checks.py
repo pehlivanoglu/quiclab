@@ -60,8 +60,8 @@ def check_path(rd: Path, plan: dict) -> dict | None:
             ok = False
             continue
         router, iface = ifaces[e["hop"]]
-        x = pd.read_csv(rd / "router-trace" / f"{iface}-packets.csv", usecols=["saddr", "daddr"],
-                        dtype=str, keep_default_na=False)
+        from quiclab import router_trace as rt
+        x = rt.read_packets(rt.packets_path(rd / "router-trace", iface), usecols=["saddr", "daddr"])
         seen = sorted({who[dst] for dst in x.loc[x.saddr == ips[pub], "daddr"].unique() if dst in who})
         good = seen == sorted(e["clients"])
         out[name] = {"hop": e["hop"], "seen": seen, "planned": sorted(e["clients"]), "ok": good}

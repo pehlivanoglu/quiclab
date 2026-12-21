@@ -7,7 +7,7 @@ campaign without editing YAML):
 
 * router tracer: bpftrace (router_trace.bt) inside each router's netns, filtered
   in the kernel to the bottleneck egresses (rate-shaped, no netem, on a
-  subscriber's forward path). Output: router-trace/<iface>-packets.csv, one row
+  subscriber's forward path). Output: router-trace/<iface>-packets.parquet (CSV without pyarrow), one row
   per packet leaving or dropped by that egress qdisc.
 * sender log: qvideo-server --pkt_log, publishers/<pub>/<sub>-pkts.csv (pn, size,
   send time per packet) and <sub>-pktacks.csv (newly acked ranges per ACK).
@@ -375,10 +375,68 @@ def unmatched_enqueues(raw: RawTrace, ifindex: int):
     return pd.DataFrame(rows, columns=["kind", "t_enq_ns", "t_seen_ns"]).sort_values("t_enq_ns", kind="stable")
 
 
-def read_packets(path: Path):
-    """router-trace/<iface>-packets.csv as a DataFrame (-1 = no value)."""
+# Packet tables are written as Parquet (zstd) when pyarrow is installed (user 2026-12-21: ~11x smaller than CSV,
+# read ~2x faster, lossless); older runs hold <iface>-packets.csv. Readers go through packets_path / packets_files /
+# read_packets and see the same DataFrame either way: string saddr / daddr ("" = none), int64 elsewhere.
+PACKETS_STEM = "{iface}-packets"
+STRING_FIELDS = ("kind", "saddr", "daddr")
+
+
+def _parquet_ok() -> bool:
+    try:
+        import pyarrow  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def packets_path(trace_dir: Path, iface: str) -> Path:
+    """The packet table of one egress: <iface>-packets.parquet if present, else <iface>-packets.csv."""
+    stem = PACKETS_STEM.format(iface=iface)
+    pq = trace_dir / f"{stem}.parquet"
+    return pq if pq.exists() else trace_dir / f"{stem}.csv"
+
+
+def packets_files(trace_dir: Path) -> list[Path]:
+    """Every egress packet table in a trace folder (one per interface; Parquet preferred)."""
+    out = {}
+    for p in sorted(trace_dir.glob("*-packets.csv")) + sorted(trace_dir.glob("*-packets.parquet")):
+        out[p.name.rsplit(".", 1)[0]] = p
+    return [out[k] for k in sorted(out)]
+
+
+def iface_of(path: Path) -> str:
+    return path.name.rsplit(".", 1)[0][: -len("-packets")]
+
+
+def _typed(table):
+    """CSV semantics: strings for STRING_FIELDS, int64 for every other column."""
     import pandas as pd
-    return pd.read_csv(path, dtype={"saddr": str, "daddr": str}, keep_default_na=False)
+    out = table.copy()
+    for c in out.columns:
+        out[c] = out[c].astype(str) if c in STRING_FIELDS else pd.to_numeric(out[c]).astype("int64")
+    return out
+
+
+def write_packets(table, trace_dir: Path, iface: str) -> Path:
+    """Write one egress's packet table (Parquet with zstd when pyarrow is available, else CSV)."""
+    stem = PACKETS_STEM.format(iface=iface)
+    if _parquet_ok():
+        path = trace_dir / f"{stem}.parquet"
+        _typed(table[list(PACKET_FIELDS)]).to_parquet(path, engine="pyarrow", compression="zstd",
+                                                     compression_level=3, index=False)
+    else:
+        path = trace_dir / f"{stem}.csv"
+        table.to_csv(path, index=False, columns=list(PACKET_FIELDS))
+    return path
+
+
+def read_packets(path: Path, usecols: list[str] | None = None):
+    """router-trace/<iface>-packets.{parquet,csv} as a DataFrame (-1 = no value); usecols: a column subset."""
+    import pandas as pd
+    if path.suffix == ".parquet":
+        return pd.read_parquet(path, columns=list(usecols) if usecols else None)
+    return pd.read_csv(path, usecols=usecols, dtype={"saddr": str, "daddr": str}, keep_default_na=False)
 
 
 def finalize(run_dir: Path, tracers: list[Tracer]) -> list[dict]:
@@ -398,7 +456,7 @@ def finalize(run_dir: Path, tracers: list[Tracer]) -> list[dict]:
                 raw.lost_events += parse_raw_notes(tracer.log.read_text(errors="replace"))
             for ifindex, iface in tracer.ifaces.items():
                 table = packets_table(raw, ifindex)
-                table.to_csv(trace_dir / f"{iface}-packets.csv", index=False, columns=list(PACKET_FIELDS))
+                write_packets(table, trace_dir, iface)
                 unmatched = unmatched_enqueues(raw, ifindex)
                 unmatched.to_csv(trace_dir / UNMATCHED_FILE.format(iface=iface), index=False)
                 counts.append(_count_row(tracer, ifindex, iface, raw, table, unmatched))
@@ -736,7 +794,7 @@ def health(run_dir: Path, *, on: bool, scenario=None, epoch_mono_ns: int = 0,
                                f"(> {NOHIT_MAX_SHARE:g}; map full?)")
             if r["n_truncated"] > 0:
                 reasons.append(f"{iface}: {r['n_truncated']} dequeue lists longer than 16 skbs")
-            path = run_dir / TRACE_DIR / f"{iface}-packets.csv"
+            path = packets_path(run_dir / TRACE_DIR, iface)
             hop = next((t.hops[iface] for t in tracers if iface in t.hops), None)
             if path.exists() and scenario is not None and hop is not None:
                 try:

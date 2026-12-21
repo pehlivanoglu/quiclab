@@ -53,7 +53,8 @@ def _trace_file(rd: Path, hop: str) -> Path | None:
         return None
     for r in csv.DictReader(meta.open()):
         if r["hop"] == hop:
-            p = rd / "router-trace" / f"{r['iface']}-packets.csv"
+            from quiclab import router_trace as rt
+            p = rt.packets_path(rd / "router-trace", r["iface"])
             return p if p.exists() else None
     return None
 
@@ -63,7 +64,8 @@ def _arrivals(run: d.Run, rd: Path, hop: str, pub_ip: str, clients: list[str]):
     p = _trace_file(rd, hop)
     if p is None:
         return None
-    x = pd.read_csv(p, usecols=["kind", "t_enq_ns", "saddr", "len"], dtype={"saddr": str}, keep_default_na=False)
+    from quiclab import router_trace as rt
+    x = rt.read_packets(p, usecols=["kind", "t_enq_ns", "saddr", "len"])
     x = x[(x.kind.isin(["dequeue", "drop"])) & (x.t_enq_ns >= 0)]
     t = (x.t_enq_ns.to_numpy(dtype=np.int64) - run.epoch_mono_ns) / 1e9
     return t, x.len.to_numpy(dtype=float), (x.saddr == pub_ip).to_numpy()
