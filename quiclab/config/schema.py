@@ -206,7 +206,8 @@ class DirectionSpec(_StrictBase):
     delay_ms: float | None = Field(default=None, ge=0)
     jitter_ms: float | None = Field(default=None, ge=0)
     # netem's jitter law; unset = netem's default (uniform in +/- jitter_ms).
-    jitter_distribution: Literal["uniform", "normal", "pareto", "paretonormal"] | None = None
+    # truncnormal: normal truncated at +-3 sigma (RFC 8868 NR-BPDV), a table quiclab ships (orchestrator/netem_dist).
+    jitter_distribution: Literal["uniform", "normal", "pareto", "paretonormal", "truncnormal"] | None = None
     # Keep packet order under jitter: netem otherwise releases packets by their own
     # send time and reorders them (35-63 % of a 2.5 Mbit/s flow at 5-20 ms jitter,
     # scripts/netem_order_probe.sh, 2026-11-11). A pfifo child does not prevent it on

@@ -31,6 +31,7 @@ the existing HTB class and netem qdisc in place.
 from __future__ import annotations
 
 from quiclab.config.schema import AqmKind, DirectionSpec
+from quiclab.orchestrator import netem_dist
 
 # netem's default queue is 1000 packets; at high bandwidth-delay products it
 # overflows and drops before the AQM ever sees pressure, silently becoming
@@ -41,6 +42,19 @@ _NETEM_LIMIT_PKTS = 50000
 # warnings at the rates quiclab uses (the old backend monkey-patched r2q for
 # the same reason).
 _HTB_QUANTUM_BYTES = 1500
+
+# HTB token bucket: 15 kB (tc "k" = 1024 B) is ~1 ms of traffic at 120 Mb/s, every rate quiclab used before
+# 2026-12. Above that the bucket grows to ~1 ms of traffic at the configured rate (cburst the same): a 15 kB
+# bucket at ~1 Gb/s is ~120 us, below timer slack, and HTB then under-shapes. Rates <= 122.88 Mb/s keep the
+# exact old command (burst 15k, no cburst).
+_HTB_BURST_MIN_KB = 15
+_HTB_BURST_S = 0.001
+
+
+def _htb_burst(bandwidth_mbps: float) -> str:
+    kb = max(_HTB_BURST_MIN_KB, -(-int(bandwidth_mbps * 1e6 / 8 * _HTB_BURST_S) // 1024))
+    return f"burst {kb}k" if kb == _HTB_BURST_MIN_KB else f"burst {kb}k cburst {kb}k"
+
 
 # netem `rate` that only keeps packet order under jitter (DirectionSpec.jitter_keep_order):
 # far above any emulated link, so its serialisation time is negligible.
@@ -59,6 +73,14 @@ def _red_profile(min_bytes: int | None, max_bytes: int | None, limit_packets: in
     burst = max(1, round((2 * lo + hi) / (3 * _RED_AVPKT)))
     limit = limit_packets * _MTU_BYTES if limit_packets else 4 * hi
     return f"limit {limit} min {lo} max {hi} avpkt {_RED_AVPKT} burst {burst} probability 0.02"
+
+
+def _with_dist_dir(cmd: str) -> str:
+    """A netem command using a table quiclab ships runs with TC_LIB_DIR pointing at it (tc reads
+    <TC_LIB_DIR>/<name>.dist); every other command is unchanged."""
+    if any(f" distribution {name}" in cmd for name in netem_dist.SHIPPED):
+        return f"TC_LIB_DIR={netem_dist.DIR} {cmd}"
+    return cmd
 
 
 def _netem_args(spec: DirectionSpec) -> str:
@@ -101,7 +123,7 @@ def shaping_commands(
         cmds.append(f"tc qdisc replace dev {iface} root handle 5: htb default 1")
         cmds.append(
             f"tc class add dev {iface} parent 5: classid 5:1 htb "
-            f"rate {rate} ceil {rate} burst 15k quantum {_HTB_QUANTUM_BYTES}"
+            f"rate {rate} ceil {rate} {_htb_burst(spec.bandwidth_mbps)} quantum {_HTB_QUANTUM_BYTES}"
         )
         parent = "5:1"
 
@@ -120,7 +142,7 @@ def shaping_commands(
         else:
             cmds.append(f"tc qdisc add dev {iface} parent {parent} handle 20: {aqm_name}")
 
-    return cmds
+    return [_with_dist_dir(c) for c in cmds]
 
 
 def _aqm_name(
@@ -275,7 +297,7 @@ def live_shaping_commands(
         rate = f"{updated.bandwidth_mbps:g}mbit"
         cmds.append(
             f"tc class change dev {iface} parent 5: classid 5:1 htb "
-            f"rate {rate} ceil {rate} burst 15k quantum {_HTB_QUANTUM_BYTES}"
+            f"rate {rate} ceil {rate} {_htb_burst(updated.bandwidth_mbps)} quantum {_HTB_QUANTUM_BYTES}"
         )
 
     previous_netem = (
@@ -299,7 +321,7 @@ def live_shaping_commands(
             f"netem {_netem_args(updated)}"
         )
 
-    return cmds
+    return [_with_dist_dir(c) for c in cmds]
 
 
 def offload_disable_commands(iface: str) -> list[str]:
