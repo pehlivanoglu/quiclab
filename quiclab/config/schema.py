@@ -56,7 +56,7 @@ class AqmKind(str, Enum):
 
 
 # mvfst congestion controllers (quic::congestionControlStrToType names).
-CcAlgo = Literal["bbr", "bbr2", "bbr2modular", "copa", "cubic", "newreno"]
+CcAlgo = Literal["bbr", "bbr2", "bbr3", "copa", "cubic", "newreno"]
 
 
 class TrafficDefaults(_StrictBase):
