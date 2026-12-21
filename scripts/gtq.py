@@ -302,13 +302,13 @@ def loopbacks(run: det_eval.Run) -> dict[str, str]:
 
 
 def traced(run: det_eval.Run) -> list[tuple[str, tuple[str, str], Path]]:
-    """(iface, hop, packets csv) of every traced egress."""
+    """(iface, hop, packet table) of every traced egress (.parquet or .csv, router_trace.packets_path)."""
     meta = run.path / rt.TRACE_DIR / "interfaces.csv"
     if not meta.exists():
         return []
     out = []
     for row in det_eval.rows(meta):
-        path = run.path / rt.TRACE_DIR / f"{row['iface']}-packets.csv"
+        path = rt.packets_path(run.path / rt.TRACE_DIR, row["iface"])
         if path.exists():
             a, b = row["hop"].split("->")
             out.append((row["iface"], (a, b), path))

@@ -254,7 +254,7 @@ def test_health_valid_run(tmp_path):
     assert values["gt_q_invalid"] == 0, values["invalid_reasons"]
     assert values["cpu_idle_min"] == 0.6 and values["cpu_idle_mean"] == 0.7
     assert not (run / rt.TRACE_DIR / "router.raw").exists()
-    assert (run / rt.TRACE_DIR / "router-eth1-packets.csv").exists()
+    assert rt.packets_path(run / rt.TRACE_DIR, "router-eth1").exists()
     assert values["bytes_router_trace"] > 0 and "ok" in line
     assert rt.read_health(run)["gt_q_invalid"] == "0"
 
@@ -405,3 +405,42 @@ def test_sender_match_ignores_pure_ack_sized_router_packets(tmp_path):
                       "saddr": ["10.99.0.2"] * 4, "daddr": ["10.99.0.3"] * 4, "proto": [17] * 4,
                       "len": [1442, 90, 1442, 90]})
     assert rt.sender_match_rate(tmp_path, "pub", "sub-a", t, "10.99.0.2", "10.99.0.3") == 1.0
+
+
+def test_packets_written_as_parquet_and_read_identically_to_csv(tmp_path):
+    pytest.importorskip("pyarrow")
+    run, _, _ = _health_run(tmp_path, TRAPS + PAD, PAD_COUNTS)
+    trace = run / rt.TRACE_DIR
+    pq = trace / "router-eth1-packets.parquet"
+    assert pq.exists() and not (trace / "router-eth1-packets.csv").exists()
+    table = rt.read_packets(pq)
+    assert list(table.columns) == list(rt.PACKET_FIELDS)
+    # the same rows as CSV (the pre-2026-12-21 format), read the old way, give an identical DataFrame
+    csv_path = tmp_path / "old-packets.csv"
+    table.to_csv(csv_path, index=False)
+    old = rt.read_packets(csv_path)
+    assert old.equals(table)
+    assert rt.read_packets(pq, usecols=["kind", "saddr", "len"]).equals(old[["kind", "saddr", "len"]])
+    assert set(table["saddr"]) - {""} and table["saddr"].map(type).eq(str).all()
+
+
+def test_packets_path_prefers_parquet_and_still_finds_old_csv(tmp_path):
+    d = tmp_path / rt.TRACE_DIR
+    d.mkdir()
+    (d / "r1-eth2-packets.csv").write_text("kind\n")
+    assert rt.packets_path(d, "r1-eth2").name == "r1-eth2-packets.csv"
+    assert [p.name for p in rt.packets_files(d)] == ["r1-eth2-packets.csv"]
+    (d / "r1-eth2-packets.parquet").write_bytes(b"")
+    (d / "r2-eth1-packets.parquet").write_bytes(b"")
+    assert rt.packets_path(d, "r1-eth2").name == "r1-eth2-packets.parquet"
+    assert [p.name for p in rt.packets_files(d)] == ["r1-eth2-packets.parquet", "r2-eth1-packets.parquet"]
+    assert [rt.iface_of(p) for p in rt.packets_files(d)] == ["r1-eth2", "r2-eth1"]
+
+
+def test_packets_fall_back_to_csv_without_pyarrow(tmp_path, monkeypatch):
+    import pandas as pd
+    monkeypatch.setattr(rt, "_parquet_ok", lambda: False)
+    t = pd.DataFrame({c: [1] for c in rt.PACKET_FIELDS})
+    t["kind"], t["saddr"], t["daddr"] = "dequeue", "10.0.0.1", ""
+    path = rt.write_packets(t, tmp_path, "r1-eth2")
+    assert path.name == "r1-eth2-packets.csv" and rt.read_packets(path)["saddr"].tolist() == ["10.0.0.1"]

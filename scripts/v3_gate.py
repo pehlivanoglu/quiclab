@@ -165,7 +165,7 @@ def _service_from_trace(rd: Path, iface: str, hop: str) -> dict:
     from quiclab.config.schema import load_topology
     sc = load_scenario(rd / "scenario.yaml", load_topology(rd / "topology.yaml"))
     h = tuple(hop.split("->"))
-    sv = rt.service_stats(rt.read_packets(rd / "router-trace" / f"{iface}-packets.csv"), d.Run(rd).epoch_mono_ns,
+    sv = rt.service_stats(rt.read_packets(rt.packets_path(rd / "router-trace", iface)), d.Run(rd).epoch_mono_ns,
                           rt.capacity_timeline(sc, h), rt.delay_timeline(sc, h))
     return {"gap_within_tol": sv["gap_within_tol"], "jitter_us_p1": round(sv["jitter_us_p1"], 2),
             "jitter_us_p99": round(sv["jitter_us_p99"], 2), "win20_n": sv["win20_n"],
@@ -342,15 +342,16 @@ def fq_collisions(rd: Path, plan: dict) -> dict | None:
         return {"status": "no flow-ids.json"}
     pinned = {int(v.split(":")[1], 16) for v in json.loads(ids_p.read_text()).values()}
     out = {}
-    for p in sorted((rd / "router-trace").glob("*-packets.csv")):
-        x = pd.read_csv(p, usecols=["kind", "hash", "prio", "daddr", "dport"])
+    from quiclab import router_trace as rt
+    for p in rt.packets_files(rd / "router-trace"):
+        x = rt.read_packets(p, usecols=["kind", "hash", "prio", "daddr", "dport"])
         x = x[(x.kind == "dequeue") & (x.prio == 0)]
         if not len(x) or (x.hash == 0).all():
-            out[p.stem[:-len("-packets")]] = "unverifiable (no skb hash in the trace)"
+            out[rt.iface_of(p)] = "unverifiable (no skb hash in the trace)"
             continue
         bucket = ((x.hash.astype(np.uint64) * np.uint64(FQ_FLOWS)) >> np.uint64(32)).astype(int) + 1
         hit = x[bucket.isin(pinned)]
-        out[p.stem[:-len("-packets")]] = {"bg_packets": int(len(x)), "in_pinned_class": int(len(hit)),
+        out[rt.iface_of(p)] = {"bg_packets": int(len(x)), "in_pinned_class": int(len(hit)),
                                          "flows": sorted({f"{a}:{b}" for a, b in zip(hit.daddr, hit.dport)})[:10]}
     return out
 
