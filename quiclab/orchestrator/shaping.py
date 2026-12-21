@@ -43,12 +43,12 @@ _NETEM_LIMIT_PKTS = 50000
 # the same reason).
 _HTB_QUANTUM_BYTES = 1500
 
-# HTB token bucket: 15 kB (tc "k" = 1024 B) is ~1 ms of traffic at 120 Mb/s, every rate quiclab used before
-# 2026-12. Above that the bucket grows to ~1 ms of traffic at the configured rate (cburst the same): a 15 kB
-# bucket at ~1 Gb/s is ~120 us, below timer slack, and HTB then under-shapes. Rates <= 122.88 Mb/s keep the
-# exact old command (burst 15k, no cburst).
+# HTB token bucket: 15 kB (tc "k" = 1024 B), every rate quiclab used before 2026-12. Above ~480 Mb/s the bucket
+# grows to 0.25 ms of traffic at the configured rate (cburst the same), so it never falls far below the timer
+# slack at ~1 Gb/s. 0.25 ms, not 1 ms (user 2026-12-21): a 1 ms bucket let ~23 packets leave back to back at
+# 277 Mb/s and failed the per-packet gap check (smoke cc). Rates <= 491.52 Mb/s keep the old command.
 _HTB_BURST_MIN_KB = 15
-_HTB_BURST_S = 0.001
+_HTB_BURST_S = 0.00025
 
 
 def _htb_burst(bandwidth_mbps: float) -> str:
