@@ -439,6 +439,40 @@ def read_packets(path: Path, usecols: list[str] | None = None):
     return pd.read_csv(path, usecols=usecols, dtype={"saddr": str, "daddr": str}, keep_default_na=False)
 
 
+def compact_traces(run_dir: Path) -> dict:
+    """Rewrite every <iface>-packets.csv of a finished run as Parquet, lossless; the CSV is removed only after the
+    Parquet file reads back as an identical table. Runs execute in a container without pyarrow, so their traces
+    arrive as CSV; the host converts them after the run's checks. Idempotent; never raises for one bad file.
+    Returns {"converted", "skipped", "failed", "bytes_csv", "bytes_parquet", "errors"}."""
+    out = {"converted": 0, "skipped": 0, "failed": 0, "bytes_csv": 0, "bytes_parquet": 0, "errors": []}
+    trace_dir = Path(run_dir) / TRACE_DIR
+    if not trace_dir.is_dir():
+        return out
+    if not _parquet_ok():
+        out["errors"].append("pyarrow not installed: traces kept as CSV")
+        return out
+    for csv_path in sorted(trace_dir.glob("*-packets.csv")):
+        iface = iface_of(csv_path)
+        pq_path = trace_dir / f"{PACKETS_STEM.format(iface=iface)}.parquet"
+        if pq_path.exists():
+            out["skipped"] += 1
+            continue
+        try:
+            table = read_packets(csv_path)
+            write_packets(table, trace_dir, iface)
+            if not read_packets(pq_path).equals(_typed(table)):
+                raise ValueError("Parquet table differs from the CSV")
+            out["bytes_csv"] += csv_path.stat().st_size
+            out["bytes_parquet"] += pq_path.stat().st_size
+            csv_path.unlink()
+            out["converted"] += 1
+        except Exception as e:  # noqa: BLE001 - keep the CSV, report, go on with the next file
+            pq_path.unlink(missing_ok=True)
+            out["failed"] += 1
+            out["errors"].append(f"{csv_path.name}: {e!r}")
+    return out
+
+
 def finalize(run_dir: Path, tracers: list[Tracer]) -> list[dict]:
     """Convert every tracer's raw output into per-interface packet CSVs plus
     router-trace/tracer-counts.csv; delete a raw file only after its conversion."""
