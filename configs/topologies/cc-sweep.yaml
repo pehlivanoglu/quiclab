@@ -3,7 +3,7 @@
 publishers:
   p-bbr: { cc_algo: bbr }
   p-bbr2: { cc_algo: bbr2 }
-  p-bbr2m: { cc_algo: bbr2modular }
+  p-bbr3: { cc_algo: bbr3 }
   p-copa: { cc_algo: copa }
   p-cubic: { cc_algo: cubic }
   p-newreno: { cc_algo: newreno }
@@ -11,7 +11,7 @@ publishers:
 subscribers:
   s-bbr: { connects_to: p-bbr, rate_kbps: 5000 }
   s-bbr2: { connects_to: p-bbr2, rate_kbps: 5000 }
-  s-bbr2m: { connects_to: p-bbr2m, rate_kbps: 5000 }
+  s-bbr3: { connects_to: p-bbr3, rate_kbps: 5000 }
   s-copa: { connects_to: p-copa, rate_kbps: 5000 }
   s-cubic: { connects_to: p-cubic, rate_kbps: 5000 }
   s-newreno: { connects_to: p-newreno, rate_kbps: 5000 }
@@ -29,13 +29,13 @@ traffic:
 links:
   - { from: p-bbr, to: router }
   - { from: p-bbr2, to: router }
-  - { from: p-bbr2m, to: router }
+  - { from: p-bbr3, to: router }
   - { from: p-copa, to: router }
   - { from: p-cubic, to: router }
   - { from: p-newreno, to: router }
   - { from: router, to: s-bbr }
   - { from: router, to: s-bbr2 }
-  - { from: router, to: s-bbr2m }
+  - { from: router, to: s-bbr3 }
   - { from: router, to: s-copa }
   - { from: router, to: s-cubic }
   - { from: router, to: s-newreno }

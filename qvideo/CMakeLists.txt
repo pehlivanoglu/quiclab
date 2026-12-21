@@ -7,7 +7,16 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-# moxygen's standalone build fetches folly/fizz/wangle/mvfst/proxygen at the
+# Declare mvfst before moxygen: FetchContent uses the first declaration, so
+# this pin applies only to qvideo without modifying the moxygen submodule.
+include(FetchContent)
+FetchContent_Declare(mvfst
+  GIT_REPOSITORY https://github.com/meta/mvfst.git
+  # v2026.12.14.00
+  GIT_TAG 84930a7be0aaa6db21ab1f49582b2bd3dabdd944
+)
+
+# moxygen's standalone build fetches the remaining Meta dependencies at the
 # commits pinned in deps/moxygen/build/deps/github_hashes; only the targets
 # qvideo links are compiled.
 set(QVIDEO_MOXYGEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/moxygen")

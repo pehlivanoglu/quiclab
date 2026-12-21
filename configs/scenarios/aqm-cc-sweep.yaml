@@ -9,7 +9,7 @@ link_defaults:
 links:
   - { from: router, to: s-bbr, forward: { bandwidth_mbps: 8, delay_ms: 10, loss_pct: 0 }, reverse: { delay_ms: 10 } }
   - { from: router, to: s-bbr2, forward: { bandwidth_mbps: 8, delay_ms: 10, loss_pct: 0 }, reverse: { delay_ms: 10 } }
-  - { from: router, to: s-bbr2m, forward: { bandwidth_mbps: 8, delay_ms: 10, loss_pct: 0 }, reverse: { delay_ms: 10 } }
+  - { from: router, to: s-bbr3, forward: { bandwidth_mbps: 8, delay_ms: 10, loss_pct: 0 }, reverse: { delay_ms: 10 } }
   - { from: router, to: s-copa, forward: { bandwidth_mbps: 8, delay_ms: 10, loss_pct: 0 }, reverse: { delay_ms: 10 } }
   - { from: router, to: s-cubic, forward: { bandwidth_mbps: 8, delay_ms: 10, loss_pct: 0 }, reverse: { delay_ms: 10 } }
   - { from: router, to: s-newreno, forward: { bandwidth_mbps: 8, delay_ms: 10, loss_pct: 0 }, reverse: { delay_ms: 10 } }

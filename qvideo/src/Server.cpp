@@ -35,7 +35,7 @@
 
 DEFINE_string(host, "0.0.0.0", "listen address");
 DEFINE_int32(port, 4433, "listen UDP port");
-DEFINE_string(cc, "bbr", "mvfst congestion controller (bbr, bbr2, copa, cubic, newreno, ...)");
+DEFINE_string(cc, "bbr", "mvfst congestion controller (bbr, bbr2, bbr3, copa, cubic, newreno, ...)");
 DEFINE_string(ladder_kbps, "500,1000,2500,5000,8000,12000", "allowed renditions");
 DEFINE_int32(fps, 30, "frames per second");
 DEFINE_int32(gop_ms, 1000, "GOP duration; one QUIC stream per GOP");
@@ -136,7 +136,8 @@ const char* bbrPhase(const quic::QuicConnectionStateBase* conn) {
   conn->congestionController->getStats(stats);
   switch (conn->congestionController->type()) {
     case quic::CongestionControlType::BBR2:
-    case quic::CongestionControlType::BBR2Modular: {
+    // BBR3 reports the same state values through bbr2Stats.
+    case quic::CongestionControlType::BBR3: {
       static const char* const kNames[] = {"startup", "drain", "probe_bw_down", "probe_bw_cruise",
                                            "probe_bw_refill", "probe_bw_up", "probe_rtt"};
       return stats.bbr2Stats.state < 7 ? kNames[stats.bbr2Stats.state] : "unknown";

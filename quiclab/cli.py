@@ -95,7 +95,7 @@ def build() -> None:
     pass
 
 
-@build.command(name="qvideo", help="Build qvideo-server/-client with moxygen's pinned Meta deps.")
+@build.command(name="qvideo", help="Build qvideo-server/-client with quiclab's pinned Meta deps.")
 def build_qvideo() -> None:
     root = str(_PROJECT_ROOT)
     status = subprocess.run(["git", "-C", root, "submodule", "status", "deps/moxygen"],

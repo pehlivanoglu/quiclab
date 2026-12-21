@@ -52,15 +52,19 @@ quiclab is self-contained. [facebookexperimental/moxygen](https://github.com/fac
 is a git submodule at `deps/moxygen`, pinned to `6b14c57d` (2026-10-29);
 clone with `git clone --recursive https://github.com/pehlivanoglu/quiclab.git`
 (`build qvideo` also initializes it). qvideo builds moxygen through its
-`standalone/` CMake entry. That build fetches folly, fizz, wangle, mvfst and
-proxygen at the commits pinned in `deps/moxygen/build/deps/github_hashes/`:
+`standalone/` CMake entry. qvideo pins mvfst directly in `qvideo/CMakeLists.txt`
+to [v2026.12.14.00](https://github.com/meta/mvfst/tree/v2026.12.14.00)
+(`84930a7be0aaa6db21ab1f49582b2bd3dabdd944`). Its FetchContent declaration
+precedes moxygen's, so this override is local to quiclab. The moxygen submodule
+and its dependency pins remain unchanged. The other dependencies come from
+`deps/moxygen/build/deps/github_hashes/`:
 
 | dep | commit |
 |-----|--------|
 | folly | `41068ce3` |
 | fizz | `60d6b223` |
 | wangle | `0622f3d8` |
-| mvfst | `4b691f3c` |
+| mvfst | `84930a7b` (`v2026.12.14.00`, qvideo override) |
 | proxygen | `8b295f9f` |
 
 Only the targets qvideo links are compiled, inside `qvideo/build/_deps`. Why
@@ -68,6 +72,16 @@ not main: the next upstream commit (`399e61ba`, "Updating hashes") deleted
 the folly/wangle/mvfst/proxygen pins, so the standalone build of main stops
 at configure. The 19 later commits change only MoQ protocol code, getdeps
 tooling and a WebTransport proxygen patch; nothing qvideo uses.
+
+The supported BBR controllers are `bbr` (BBRv1, still the default), `bbr2`
+(BBRv2), and `bbr3` (BBRv3). This release removes `bbr2modular`; change any
+older custom configuration using that name to `bbr2`. The bundled CC sweep
+includes one entry each for `bbr`, `bbr2`, and `bbr3`, alongside Copa, Cubic,
+and NewReno. BBR3 has its own labeled endpoints and is not an alias for BBR2.
+
+To roll back, revert the qvideo mvfst pin and BBR phase API change together
+with the schema and sweep changes, then run `python -m quiclab build qvideo`.
+Moxygen's original `4b691f3c34f93080626b9a2984fd9e516326b87c` pin then applies.
 
 ## qvideo
 
@@ -87,7 +101,7 @@ tooling and a WebTransport proxygen patch; nothing qvideo uses.
   hit the same point of the GOP grid in every run. A client that joins later
   tunes in at the next keyframe. Frames are produced on schedule whether or not the
   transport is ready, so a congested path builds a sender backlog the way a
-  live encoder would, bounded by `send_buffer_ms`. CC: any mvfst controller (`bbr`, `bbr2`, `bbr2modular`,
+  live encoder would, bounded by `send_buffer_ms`. CC: any supported controller (`bbr`, `bbr2`, `bbr3`,
   `copa`, `cubic`, `newreno`), pacing on, no GSO. One worker thread
   (EventBase) per client by default, capped by mvfst at the CPU count; the
   kernel's SO_REUSEPORT hash assigns connections to workers, so several
@@ -230,5 +244,11 @@ What the network does over one run. See `quiclab/config/scenario.py`.
 python -m pytest            # unit tests, no root
 qvideo/build/qvideo-selftest
 ```
+
+`tests/unit/test_qvideo_transport.py` exercises every controller allowed by
+the schema with two loopback clients, checking video delivery, congestion
+control logs, ACK receive timestamps, and clean shutdown. It skips when the
+qvideo binaries have not been built. Set `QVIDEO_TEST_SERVER_DIR` and/or
+`QVIDEO_TEST_CLIENT_DIR` to test saved binaries or mixed versions.
 
 Open work is in [TODO.md](TODO.md).
