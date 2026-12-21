@@ -444,3 +444,40 @@ def test_packets_fall_back_to_csv_without_pyarrow(tmp_path, monkeypatch):
     t["kind"], t["saddr"], t["daddr"] = "dequeue", "10.0.0.1", ""
     path = rt.write_packets(t, tmp_path, "r1-eth2")
     assert path.name == "r1-eth2-packets.csv" and rt.read_packets(path)["saddr"].tolist() == ["10.0.0.1"]
+
+
+def test_compact_traces_converts_csv_losslessly_and_is_idempotent(tmp_path):
+    pytest.importorskip("pyarrow")
+    run, _, _ = _health_run(tmp_path, TRAPS + PAD, PAD_COUNTS)
+    trace = run / rt.TRACE_DIR
+    pq = trace / "router-eth1-packets.parquet"
+    original = rt.read_packets(pq)
+    # simulate a container run without pyarrow: the trace arrives as CSV
+    pq.unlink()
+    original.to_csv(trace / "router-eth1-packets.csv", index=False)
+    r = rt.compact_traces(run)
+    assert (r["converted"], r["failed"], r["errors"]) == (1, 0, [])
+    assert not (trace / "router-eth1-packets.csv").exists() and pq.exists()
+    assert rt.read_packets(pq).equals(original)
+    assert r["bytes_parquet"] < r["bytes_csv"]
+    again = rt.compact_traces(run)
+    assert (again["converted"], again["skipped"]) == (0, 0)   # nothing left to convert
+
+
+def test_compact_traces_keeps_csv_without_pyarrow_or_on_mismatch(tmp_path, monkeypatch):
+    import pandas as pd
+    d = tmp_path / rt.TRACE_DIR
+    d.mkdir()
+    t = pd.DataFrame({c: [1, 2] for c in rt.PACKET_FIELDS})
+    t["kind"], t["saddr"], t["daddr"] = "dequeue", "10.0.0.1", ""
+    t.to_csv(d / "r1-eth2-packets.csv", index=False)
+    monkeypatch.setattr(rt, "_parquet_ok", lambda: False)
+    r = rt.compact_traces(tmp_path)
+    assert r["converted"] == 0 and r["errors"] and (d / "r1-eth2-packets.csv").exists()
+    monkeypatch.undo()                 # pyarrow back; now force a read-back mismatch
+    pytest.importorskip("pyarrow")
+    write = rt.write_packets
+    monkeypatch.setattr(rt, "write_packets", lambda table, trace_dir, iface: write(table.iloc[:1], trace_dir, iface))
+    r = rt.compact_traces(tmp_path)
+    assert r["failed"] == 1 and (d / "r1-eth2-packets.csv").exists()
+    assert not (d / "r1-eth2-packets.parquet").exists()

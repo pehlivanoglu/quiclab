@@ -22,7 +22,8 @@ settings, stimuli, the runner and its checks. What is new here:
 - event families surge / ramp / tcp / web (short-TCP salvos) / persist, targets rotating over the link depths so
   every depth gets the same number of events; join families sjoin / hjoin / hchurn (4 churn roles per leaf);
 - whole-run Bernoulli loss on every client access link, both directions (loss block);
-- CCA per run: bbr2 / bbr3 / copa / cubic (mvfst v2026.12.14.00); sender queue 500 ms in every run.
+- CCA per run: bbr2 / bbr3 / copa / cubic (mvfst v2026.12.14.00); sender queue 500 ms in every run;
+- per-packet router traces converted to Parquet right after each run's checks (router_trace.compact_traces).
 
 Not implemented (user 2026-12-21: skip for now): ABR. The abr block (12 rows, ABR on) is left out unless --abr off is given
 (then they run without adaptation and are marked abr_pending in their plan.json).
@@ -624,6 +625,11 @@ def main(argv: list[str]) -> int:
             print(f"WARNING: {free_gb:.1f} GB free (< {DISK_WARN_GB} GB)", flush=True)
         started += 1
         ok = v4.run_one(p, kdir)
+        if ok:   # the container has no pyarrow: its traces arrive as CSV; convert after the run's checks (lossless)
+            from quiclab import router_trace as rt
+            c = rt.compact_traces(kdir / p.name)
+            print(f"   traces: {c['converted']} -> Parquet, {c['bytes_csv'] / 1e6:.0f} -> {c['bytes_parquet'] / 1e6:.0f} MB"
+                  + (f"; {'; '.join(c['errors'])}" if c["errors"] else ""), flush=True)
         v3.manifest_update(kdir, runs={p.name: "done" if ok else "failed"})
     v3.manifest_update(kdir, finished=datetime.datetime.now().isoformat(timespec="seconds"))
     if a.smoke:
