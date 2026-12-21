@@ -246,17 +246,17 @@ def test_jitter_distribution_and_order_keeping_reach_netem():
         DirectionSpec(delay_ms=20, jitter_keep_order=True)
 
 
-def test_htb_burst_unchanged_up_to_122_mbit():
-    for mbps in (1, 50, 100, 122.88):
+def test_htb_burst_unchanged_up_to_491_mbit():
+    for mbps in (1, 50, 100, 277, 491.52):
         cmds = shaping_commands("r1-eth0", DirectionSpec(bandwidth_mbps=mbps))
         assert cmds[1].endswith(" burst 15k quantum 1500"), cmds[1]
 
 
-def test_htb_burst_scales_to_1ms_above_122_mbit():
+def test_htb_burst_scales_to_quarter_ms_above_491_mbit():
     cmds = shaping_commands("r1-eth0", DirectionSpec(bandwidth_mbps=883))
-    # 883e6 / 8 * 0.001 = 110375 B -> 108 kB (1024 B units, rounded up)
+    # 883e6 / 8 * 0.00025 = 27593 B -> 27 kB (1024 B units, rounded up)
     assert cmds[1] == ("tc class add dev r1-eth0 parent 5: classid 5:1 htb "
-                       "rate 883mbit ceil 883mbit burst 108k cburst 108k quantum 1500")
+                       "rate 883mbit ceil 883mbit burst 27k cburst 27k quantum 1500")
 
 
 def test_truncnormal_jitter_runs_tc_with_the_shipped_table():
