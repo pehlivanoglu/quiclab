@@ -1,0 +1,5 @@
+build/
+configs/
+runs/
+__pycache__/
+!reports/
