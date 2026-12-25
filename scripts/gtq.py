@@ -31,7 +31,7 @@ Per traced resource r (a bottleneck egress) and video flow f:
 Direction: r is forward for f when f's video packets pass it, reverse when only
 f's ACKs do (reverse episodes are tagged and are never positives).
 t_obs (section 6.3): (b) the first ACK that acknowledges the first affected
-packet (router packet matched to its QUIC packet number by flow + order + size),
+packet (router packet matched to its QUIC packet number: router_trace.match_path),
 when the flow's match rate >= 0.95; (a) otherwise: t_deq + base OWD r -> client
 + base delay client -> sender. Both are reported where both exist.
 GT-H(B): a frame is a deadline miss when it is not completely received by
@@ -366,26 +366,22 @@ def validity(run_dir: Path, tolerate: float = 0.0) -> tuple[bool, str]:
 class Obs:
     """t_obs for one (resource, flow): ACK mapping (b) and config fallback (a)."""
 
-    def __init__(self, run: det_eval.Run, sid: str, hop: tuple[str, str], fpk: pd.DataFrame):
+    def __init__(self, run: det_eval.Run, sid: str, hop: tuple[str, str], match: dict | None):
+        """match: router_trace.match_run's entry of this egress and flow (None: no sender packet log)."""
         pub = run.topology["subscribers"][sid].get("connects_to", run.pub)
         delay = _delays(run)
         hops = det_eval.path_hops(run, pub, sid)
         after = hops[hops.index(hop) + 1:] if hop in hops else []
         self.d_a = sum(delay.get(h, 0.0) for h in after) + sum(delay.get(h[::-1], 0.0) for h in hops)
         self.run, self.match_rate, self.pn_ack = run, None, None
-        pkts = run.path / "publishers" / pub / f"{sid}-pkts.csv"
-        acks = run.path / "publishers" / pub / f"{sid}-pktacks.csv"
-        if pkts.exists() and acks.exists() and len(fpk):
-            s = rt.read_sender_packets(pkts)
-            arrival = "t_arr_ns" if "t_arr_ns" in fpk else "t_enq_ns"
-            order = fpk[fpk["len"] >= rt.MATCH_MIN_LEN].sort_values(arrival, kind="stable")
-            idx, self.match_rate = rt.match_flow((order[arrival] // 1000).tolist(), order["len"].tolist(),
-                                                 s["send_mono_us"].tolist(), s["size"].tolist())
-            if len(s):
-                first = rt.first_ack_us(acks, int(s["pn"].max()))
-                pns = s["pn"].to_numpy()
-                ack_us = np.array([first[pns[k]] if k >= 0 else -1 for k in idx], dtype=np.int64)
-                self.pn_ack = pd.Series(ack_us, index=order.index)
+        pub_dir = run.path / "publishers" / pub
+        # every session of the subscriber (<sid>, <sid>_2, ...: it left and joined again), pn offset per session
+        if match is not None and (pub_dir / f"{sid}-pktacks.csv").exists():
+            self.match_rate = match["rate"]
+            s = rt.read_sender_sessions(pub_dir, sid)
+            ack_us = rt.first_ack_sessions(pub_dir, s)[s["pn"].to_numpy()]
+            idx = match["idx"]
+            self.pn_ack = pd.Series(np.where(idx >= 0, ack_us[idx], -1), index=match["row"])
 
     @property
     def trusted(self) -> bool:
@@ -416,13 +412,15 @@ def run_truth(run: det_eval.Run, p: Params = Params()) -> tuple[list[dict], list
     stim = stimuli(run)
     horizon_end = run.duration - det_eval.SHUTDOWN_S
     episodes, gray, params = [], [], []
+    match = rt.match_run(run.path, rt.trace_tables(run.path, [iface for iface, _, _ in traced(run)]), {
+        sid: (pub := run.topology["subscribers"][sid].get("connects_to", run.pub), ips[pub], ips[sid])
+        for sid in run.subs})
     for iface, hop, path in traced(run):
         table = rt.read_packets(path)
         to_s = lambda ns: (ns.astype(np.int64) - run.epoch_mono_ns) / 1e9  # noqa: E731
         # Netem on the egress (delay only, see mininet_backend.gtq_trace_interfaces): a packet
-        # is queued from t_enq + delay(t_enq). t_arr_ns keeps the raw arrival for the sender match.
+        # is queued from t_enq + delay(t_enq).
         delays = delay_series(run, hop)
-        table["t_arr_ns"] = table["t_enq_ns"]
         if any(d for _, d in delays):
             has = table["t_enq_ns"] >= 0
             extra = rt.step_at(delays, to_s(table.loc[has, "t_enq_ns"].to_numpy())) * 1e9
@@ -468,7 +466,7 @@ def run_truth(run: det_eval.Run, p: Params = Params()) -> tuple[list[dict], list
             f_drops = to_s(fdrop["t_drop_ns"].to_numpy())
             f_enq = to_s(fpk.loc[fpk["t_enq_ns"] >= 0, "t_enq_ns"].to_numpy())
             eps, gr = queue_episodes(t_enq, t_deq, tau_at(t_deq), f_drops, f_enq, W, p)
-            obs = Obs(run, sid, hop, fpk) if direction == "forward" else None
+            obs = Obs(run, sid, hop, match.get((iface, sid))) if direction == "forward" else None
             fdeq = fpk[(fpk["kind"] == "dequeue") & (fpk["t_enq_ns"] >= 0)]
             f_t_deq = to_s(fdeq["t_deq_ns"].to_numpy())
             f_soj = f_t_deq - to_s(fdeq["t_enq_ns"].to_numpy())

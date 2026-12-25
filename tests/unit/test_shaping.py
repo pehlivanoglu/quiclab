@@ -292,3 +292,22 @@ def test_truncnormal_table_is_bounded_symmetric_and_matches_the_generator():
     sd = pstdev(shipped) / netem_dist.SCALE        # truncated at +-3 sigma: ~0.986
     assert 0.97 < sd < 0.995
     assert abs(NormalDist().inv_cdf(0.75) - shipped[3072] / netem_dist.SCALE) < 0.01
+
+
+def test_red_burst_unchanged_where_the_kernel_accepts_it():
+    from quiclab.orchestrator import shaping as S
+    for mbps in (10, 100, 434):
+        lo, hi = round(mbps * 1e6 * 0.015 / 8), round(mbps * 1e6 * 0.045 / 8)
+        assert S._red_burst(lo, hi) == round((2 * lo + hi) / (3 * S._RED_AVPKT))
+
+
+def test_red_burst_lowered_to_what_the_kernel_accepts_at_high_rate():
+    # smoke rate G1 (2026-12-21): 828.5 Mb/s, burst 2158 gave Wlog 10 and fls(max) 23: RTNETLINK Invalid argument
+    from quiclab.orchestrator import shaping as S
+    for mbps in (494.1, 828.5, 1000):
+        lo, hi = round(mbps * 1e6 * 0.015 / 8), round(mbps * 1e6 * 0.045 / 8)
+        b = S._red_burst(lo, hi)
+        w = S._red_wlog(lo, b, S._RED_AVPKT)
+        assert w > 0 and hi.bit_length() + w < 32 and lo.bit_length() + w < 32
+        assert S._red_wlog(lo, b + 1, S._RED_AVPKT) + hi.bit_length() >= 32   # the largest accepted burst
+    assert S._red_wlog(1553456, 2158, 1200) == 10                              # the refused G1 setting

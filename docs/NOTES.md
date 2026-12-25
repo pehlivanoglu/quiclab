@@ -32,7 +32,7 @@ Decisions, working rules and facts that the code does not show. Newest decisions
 - The 250 scenarios match the design: 958 links without a mismatch, and generating the plans again gives identical files.
 - In the recordings (since deleted), events started at most 0.59 s late.
 - Share of events whose measured load reached the link's capacity: surge u = 1.05: 65 %, u = 1.30: 100 %; ramp u = 1.05: 3 %, u = 1.30: 83 %. A planned event is therefore no proof of congestion.
-- The kernel's 1000-packet limit is too small for PIE and CoDel on fast links: the queue was full for 0.53 % of the run on average below 150 Mb/s and 11.14 % above 400 Mb/s.
+- The kernel's 1000-packet limit was too small for PIE and CoDel on fast links (fixed 2026-12-25: 150 ms of the link's rate, at least 1000 packets): the queue was full for 0.53 % of the run on average below 150 Mb/s and 11.14 % above 400 Mb/s.
 - 31 load checks (19 of them Copa) and 47 surge checks failed because the background traffic fluctuates. These are not set-up errors.
 - The four congestion-control groups are not matched pairs: each group has different scenarios. A difference between them is not only the controller's effect.
 

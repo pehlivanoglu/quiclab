@@ -58,6 +58,8 @@ SALVO_N, SALVO_MEAN_B, SALVO_SHAPE, SALVO_SPREAD_S = 10, 500e3, 1.5, 2.0   # (S)
 RFC_FLOWS, RFC_ON, RFC_BYTES, RFC_IDLE_S, RFC_RUN_S = 10, 2, (30e3, 50e3), 10.0, 300.0
 #   (S) S-SHORT-RFC (decision 2026-11-15): RFC 8867 section 5.7 / RFC 8868 section 5.1 short TCP flows: 10 flows
 #   (2 start ON, 8 OFF), files uniform 30-50 kB, idle exponential mean 10 s, the whole 300 s run
+SALVO_MAX_B = 20_000_000                            # (S) user 2026-12-21: Pareto sizes capped at 20 MB (an uncapped
+#     489 MB flow outlived its window by ~10 s in smoke rate G3); salvos repeat until the planned bytes, so load holds
 SALVO_TAIL_S = 10.0                                 # (T) a salvo process lives d + this (late flows are cut)
 SALVO_CC = "cubic"                                  # (S)
 PAUSE_D = (5.0, 20.0)                               # (S)
@@ -396,7 +398,7 @@ class Stim4(v3.Stim):
         self.windows.append(v3._window(at, at + d, "cap", tgt, cell, e.clients, "capdrop", self._hop(e), u=u, d=d))
 
     def shorttcp(self, tgt: str, at: float, u: float, d: float, cell: str) -> None:
-        """Salvos of SALVO_N CUBIC flows (Pareto sizes, mean SALVO_MEAN_B, shape SALVO_SHAPE,
+        """Salvos of SALVO_N CUBIC flows (Pareto sizes, mean SALVO_MEAN_B, shape SALVO_SHAPE, at most SALVO_MAX_B,
         starts uniform over SALVO_SPREAD_S), repeated until their bytes reach the mean extra
         load (u - U) C_e over d; salvo starts evenly spaced over [0, d - spread]."""
         e = self.t.egress[tgt]
@@ -407,7 +409,7 @@ class Stim4(v3.Stim):
         xm = SALVO_MEAN_B * (SALVO_SHAPE - 1) / SALVO_SHAPE
         salvos, total = [], 0.0
         while total < target:
-            sizes = [max(1, int(xm * rng.paretovariate(SALVO_SHAPE))) for _ in range(SALVO_N)]
+            sizes = [min(SALVO_MAX_B, max(1, int(xm * rng.paretovariate(SALVO_SHAPE)))) for _ in range(SALVO_N)]
             offs = [rng.uniform(0, SALVO_SPREAD_S) for _ in range(SALVO_N)]
             salvos.append(list(zip(offs, sizes)))
             total += sum(sizes)

@@ -34,11 +34,13 @@ import argparse
 import contextlib
 import csv
 import datetime
+import itertools
 import json
 import math
 import random
 import shutil
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,6 +50,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import v3_suite as v3  # noqa: E402
 import v4_suite as v4  # noqa: E402
+from quiclab import ram_files, recording  # noqa: E402
 from v3_suite import GAP_S, TAIL_S, U3, WARMUP_S, wire  # noqa: E402
 
 ROOT = v3.ROOT
@@ -97,8 +100,9 @@ TOPOS = {
                        ("C", "r2", "switch-c", 1, ("C",))), "unshaped": (("up", "r1", "r2"),)},
 }
 
-# (S) event families: one event per cell, cells cycled; persist has its own calm gap
-FAMILY_GAP = {"persist": (v4.FB_CALM_S, v4.FB_CALM_S)}
+# (S) event families: one event per cell, cells cycled; persist has its own calm gap; web 20-25 s (user 2026-12-21:
+# salvo queues took 5 s typical, 9 s p90 to settle in the smoke runs, close to the 10-15 s default)
+FAMILY_GAP = {"persist": (v4.FB_CALM_S, v4.FB_CALM_S), "web": (20.0, 25.0)}
 CHURN = {1: [(0.0, None)], 2: [(80.0, None)], 3: [(0.0, 300.0)], 4: [(0.0, 200.0), (400.0, None)]}
 # (S) per leaf: role 1 present throughout, 2 joins at 80 s, 3 leaves at 300 s, 4 leaves at 200 s and rejoins at
 # 400 s (v4 H-CHURN's pattern scaled from 900 to 600 s); clients beyond the fourth of a leaf are present throughout
@@ -107,12 +111,29 @@ JOIN_U = (1.05, 1.15)                    # (S) v4 H-JOIN
 REPS = 2                                 # (S, user 2026-12-21) seeds per campaign run
 REP_SEED_STEP = 10000                    # (T) seed of repetition k = design seed + STEP (k - 1); no overlap
 DISK_WARN_GB, DISK_STOP_GB = 50.0, 20.0     # (S, user rules) warn; never start a run below
+ATTEMPTS, STOP_AFTER = 2, 3               # recordings per run; bad recordings in a row that stop the campaign
+MEMORY_WAIT_S = 1800                     # wait this long for ram_files.MIN_AVAILABLE_GB before a run, then stop
+AQM_LIMIT_MS = v3.RED_LIMIT_MS           # (S, user 2026-12-25) hard limit of the PIE / CoDel queue, as RED's 150 ms
+AQM_MIN_PKTS = 1000                      # (S) the kernel default, kept as the smallest limit
 MAX_FLOWS = 200                          # (T) flows per traffic event (schema limit 256): above 500 Mb/s the
                                          # 2.5 Mb/s flows of v3 grow so that one event holds at most 200
 
 
 def _flow_mbps(router_mbps: float) -> float:
     return max(v3.BG_FLOW_MBPS, router_mbps / MAX_FLOWS)
+
+
+_v3_queue = v3.queue
+
+
+def queue(aqm: str, cap: float, pfifo_ms: float, legacy: bool = False) -> dict:
+    """v3.queue, with a PIE / CoDel limit that grows with the link: AQM_LIMIT_MS of queue, at least the kernel's 1000
+    packets. The fixed 1000 packets are 12 ms at 981 Mb/s, so on fast links the queue was full (tail drop) before the
+    AQM could act (measured 2026-12-25: full 11 % of the run above 400 Mb/s)."""
+    q = _v3_queue(aqm, cap, pfifo_ms, legacy)
+    if aqm in ("pie", "codel"):
+        q["queue_limit_packets"] = max(AQM_MIN_PKTS, v3.ms_to_pkts(cap, AQM_LIMIT_MS))
+    return q
 
 
 def surge_weights(router_mbps: float) -> list[float]:
@@ -134,12 +155,12 @@ def cbr_event(eid: str, route: str, router_mbps: float, duration: float, seed: i
 @contextlib.contextmanager
 def k8_rules():
     """K8 planning only: v3's Builder / Stim / background read these module globals at call time."""
-    keep = v3.SRC_SINK_MBPS, v3.surge_weights, v3.cbr_event
-    v3.SRC_SINK_MBPS, v3.surge_weights, v3.cbr_event = UNSHAPED_MBPS, surge_weights, cbr_event
+    keep = v3.SRC_SINK_MBPS, v3.surge_weights, v3.cbr_event, v3.queue
+    v3.SRC_SINK_MBPS, v3.surge_weights, v3.cbr_event, v3.queue = UNSHAPED_MBPS, surge_weights, cbr_event, queue
     try:
         yield
     finally:
-        v3.SRC_SINK_MBPS, v3.surge_weights, v3.cbr_event = keep
+        v3.SRC_SINK_MBPS, v3.surge_weights, v3.cbr_event, v3.queue = keep
 
 
 # ---------------------------------------------------------------- run rows
@@ -256,9 +277,9 @@ def build(row: Row) -> v3.Topo:
         if cond["to"] in n.rates:
             if jitter:
                 cond["forward"].update(jitter_ms=jitter, jitter_distribution=JITTER_DIST, jitter_keep_order=True)
-            if row.loss_pct:
-                cond["forward"]["loss_pct"] = row.loss_pct
-                cond.setdefault("reverse", {})["loss_pct"] = row.loss_pct
+            if row.loss_pct:   # netem declared lossless; loss_events turns it on at the stream start
+                cond["forward"]["loss_pct"] = 0.0
+                cond.setdefault("reverse", {})["loss_pct"] = 0.0
     leaf_of = {c: leaf for leaf, cs in members.items() for c in cs}
     uplink = {c: f"switch-{spec_letter(spec, leaf)}" for c, leaf in leaf_of.items()}
     t = n.topo(row.topology.lower(), "", leaf_of, uplink)
@@ -406,6 +427,15 @@ def plan_events(t: v3.Topo, row: Row) -> tuple[list, list, float]:
     return st.events, v3.flag_concurrent(st.windows), row.duration
 
 
+def loss_events(t: v3.Topo, row: Row) -> list[dict]:
+    """Random loss on every client access link, both directions, from the stream start (T0) on (user 2026-12-21):
+    lost handshake or request packets before T0 made a client miss the start (smoke retest, E-loss)."""
+    if not row.loss_pct:
+        return []
+    return [{"at_s": 0.0, "type": "link", "from": c["from"], "to": c["to"], "direction": d, "loss_pct": row.loss_pct}
+            for c in t.links if c["to"] in t.rates for d in ("forward", "reverse")]
+
+
 def churn_sessions(t: v3.Topo) -> dict[str, list[tuple[float, float | None]]]:
     out = {}
     for c in sorted(t.rates):
@@ -440,9 +470,10 @@ def plan_run(row: Row, gen: Path, campaign: str, abr_pending: bool = False) -> v
         t = build(row)
         events, windows, duration = plan_events(t, row)
         bg = v4.background4(t, row.bg, row.seed, duration)
+        queues = routers(t, row)
     data = {"duration_s": duration,
             "link_defaults": {"forward": {"bandwidth_mbps": 100}, "reverse": {"bandwidth_mbps": 100}},
-            "links": t.links, "routers": routers(t, row), "events": bg + events}
+            "links": t.links, "routers": queues, "events": loss_events(t, row) + bg + events}
     gen.mkdir(parents=True, exist_ok=True)
     scen, topo = gen / f"{row.name}.yaml", gen / f"{row.name}-topology.yaml"
     scen.write_text(yaml.safe_dump(data, sort_keys=False))
@@ -515,10 +546,13 @@ def smoke_rows(which: str, rows: list[Row]) -> list[Row]:
         out = [short(ref, f"E-{f}", 150.0, event=f, aqm="pfifo50", abr="off", loss_pct=0.0)
                for f in ("surge", "ramp", "tcp", "web", "persist")]
         out.append(short(ref, "E-mix", 150.0, event="surge", aqm="mix", abr="off", loss_pct=0.0))
-        out.append(short(ref, "E-loss", 150.0, event="surge", aqm="pfifo50", abr="off", loss_pct=5.0))
+        out.append(short(ref, "E-loss", 150.0, event="surge", aqm="pfifo50", abr="off", loss_pct=1.0))
         for j in ("J02", "J04", "J05"):
             out.append(short(by[j], f"E-{by[j].event}-{by[j].topology}", 480.0 if by[j].event == "hchurn" else 150.0))
         return out
+    if which == "retest":  # 2026-12-21 fixes (tracer buffer, RED burst, 1 % loss) on the runs that showed the problems
+        pick = {"topo": ("T-SPLIT2", "T-U3"), "events": ("E-tcp", "E-loss", "E-hchurn-PAR3"), "rate": ("G1", "G2")}
+        return [r for set_, ids in pick.items() for r in smoke_rows(set_, rows) if r.id in ids]
     raise ValueError(which)
 
 
@@ -556,12 +590,44 @@ def summary(plans: list[v4.Planned]) -> str:
     return "\n".join(L)
 
 
+def record(p, kdir: Path) -> list[str]:
+    """Run p until its recording is sound, ATTEMPTS times at most; return the fault of each attempt ("" = sound).
+    A faulty recording moves to <campaign>-failed_runs, so the campaign folder holds sound ones only and a later
+    resume records the run again. Nothing is deleted."""
+    faults = []
+    for _ in range(ATTEMPTS):
+        if not v4.run_one(p, kdir):
+            faults.append("the run did not finish")
+            continue
+        faults.append(recording.fault(kdir / p.name))
+        if not faults[-1]:
+            break
+        bad = kdir.with_name(f"{kdir.name}-failed_runs")
+        bad.mkdir(exist_ok=True)
+        dst = next(d for i in itertools.count(1) if not (d := bad / f"{p.name}__bad{i}").exists())
+        (kdir / p.name).rename(dst)
+        print(f"!! {p.name}: BAD RECORDING: {faults[-1]} -> {dst}", flush=True)
+    return faults
+
+
+def wait_for_memory() -> bool:
+    """A run keeps its files in memory (quiclab/ram_files.py). Wait up to MEMORY_WAIT_S for enough of it, so a
+    passing analysis does not end the campaign."""
+    end = time.monotonic() + MEMORY_WAIT_S
+    while ram_files.available_gb() < ram_files.MIN_AVAILABLE_GB:
+        if time.monotonic() >= end:
+            return False
+        print(f"waiting: {ram_files.available_gb():.1f} GB memory available", flush=True)
+        time.sleep(60)
+    return True
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan-only", action="store_true")
     mode.add_argument("--run", action="store_true")
-    ap.add_argument("--smoke", choices=("rate", "cc", "topo", "events"), help="a smoke set instead of the campaign")
+    ap.add_argument("--smoke", choices=("rate", "cc", "topo", "events", "retest"), help="a smoke set instead of the campaign")
     ap.add_argument("--blocks", default="main,fq_codel,loss,join,abr", help="campaign blocks (comma-separated)")
     ap.add_argument("--abr", choices=("skip", "off"), default="skip",
                     help="ABR-on rows: skip (default) or run without adaptation (marked abr_pending)")
@@ -607,7 +673,8 @@ def main(argv: list[str]) -> int:
                        skipped_abr=[r.id for r in skipped], started=datetime.datetime.now().isoformat(timespec="seconds"),
                        git=v3.git_commit(), host=v3.cpu_governor())
     from quiclab.runtime import run_finished
-    started = 0
+    started = in_a_row = 0
+    failed = []
     for p in plans:
         if run_finished(kdir / p.name):
             continue
@@ -623,17 +690,40 @@ def main(argv: list[str]) -> int:
             return 4
         if free_gb < DISK_WARN_GB:
             print(f"WARNING: {free_gb:.1f} GB free (< {DISK_WARN_GB} GB)", flush=True)
+        if not wait_for_memory():
+            print(f"STOP: less than {ram_files.MIN_AVAILABLE_GB} GB memory available for {MEMORY_WAIT_S // 60} min "
+                  f"before {p.name}. Stop other work, then resume.", flush=True)
+            v3.manifest_update(kdir, stopped=f"memory low before {p.name}")
+            return 5
         started += 1
-        ok = v4.run_one(p, kdir)
+        if a.smoke:
+            ok = v4.run_one(p, kdir)
+        else:
+            faults = record(p, kdir)
+            ok = not faults[-1]
+            for f in faults:
+                in_a_row = in_a_row + 1 if f else 0
         if ok:   # the container has no pyarrow: its traces arrive as CSV; convert after the run's checks (lossless)
             from quiclab import router_trace as rt
             c = rt.compact_traces(kdir / p.name)
             print(f"   traces: {c['converted']} -> Parquet, {c['bytes_csv'] / 1e6:.0f} -> {c['bytes_parquet'] / 1e6:.0f} MB"
                   + (f"; {'; '.join(c['errors'])}" if c["errors"] else ""), flush=True)
-        v3.manifest_update(kdir, runs={p.name: "done" if ok else "failed"})
+        v3.manifest_update(kdir, runs={p.name: "done" if ok else "failed" if a.smoke else f"failed: {faults[-1]}"})
+        if not ok:
+            failed.append(p.name)
+        if in_a_row >= STOP_AFTER:
+            print(f"STOP: {in_a_row} bad recordings in a row, the last: {faults[-1]}. Something is wrong with the host; "
+                  "find the cause, then resume.", flush=True)
+            v3.manifest_update(kdir, stopped=f"{in_a_row} bad recordings in a row at {p.name}")
+            return 6
+    if failed:
+        print(f"{len(failed)} run(s) without a sound recording, resume to try again: {', '.join(failed)}", flush=True)
     v3.manifest_update(kdir, finished=datetime.datetime.now().isoformat(timespec="seconds"))
     if a.smoke:
-        verdict, text = v4.gate_verdict([kdir / p.name for p in plans], smoke=True)
+        try:
+            verdict, text = v4.gate_verdict([kdir / p.name for p in plans], smoke=True)
+        except Exception as e:  # noqa: BLE001  (never lose the set's report to one broken run)
+            verdict, text = False, f"# Smoke: FAIL\n\nReport could not be built: {e!r}\n"
         (kdir / "smoke-report.md").write_text(text)
         print(f"smoke {a.smoke}: {'PASS' if verdict else 'FAIL'} -> {kdir / 'smoke-report.md'}")
         return 0 if verdict else 3

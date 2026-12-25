@@ -77,7 +77,9 @@ STOP_TIMEOUT_S = 20.0
 DRAIN_S = 0.5
 
 # bpftrace defaults (4096 map keys, 64 ring pages) are far too small for a router egress.
-TRACER_ENV = {"BPFTRACE_MAX_MAP_KEYS": "262144", "BPFTRACE_PERF_RB_PAGES": "512"}
+# 4096 pages = 16 MB per CPU and router: at 20 clients near 1 Gb/s, 512 pages (2 MB) lost ~0.1 % of the events of
+# the busiest router during surges (smoke topo, 2026-12-21).
+TRACER_ENV = {"BPFTRACE_MAX_MAP_KEYS": "262144", "BPFTRACE_PERF_RB_PAGES": "4096"}
 
 KINDS = {1: "dequeue", 2: "requeue", 3: "nohit", 4: "drop"}
 ORPHAN_KIND = 5   # an enqueue record overwritten before its dequeue / drop was seen (router_trace.bt)
@@ -96,6 +98,8 @@ def window_ns(cap_bps: float) -> int:
 # has a rate-independent jitter of about +-4.5 us (p1 / p99, smoke 2, reports/v3-suite/smoke2/
 # gap-jitter.md); 15 us is ~3x that and far below one packet time on the fastest link (101 us).
 GAP_TOL_FLOOR_NS = 15_000
+# check 4b: full packets past the HTB bucket that may still leave early at a busy period's start (user 2026-12-21)
+BURST_SLACK_PKTS = 2
 RAW_FIELDS = ("kind", "t_enq_ns", "t_ns", "ifindex", "eth_proto", "saddr", "daddr", "ip_proto",
               "sport", "dport", "len", "hash", "prio", "reason")
 PACKET_FIELDS = ("kind", "t_enq_ns", "t_deq_ns", "t_drop_ns", "reason", "saddr", "daddr", "proto",
@@ -561,12 +565,15 @@ def _write_rows(path: Path, rows: list[dict]) -> None:
 
 
 def rows_match(row: dict) -> tuple[bool, str]:
-    """The rows written equal the kernel side's counters (no record lost on the way)."""
+    """The rows written equal the kernel side's counters (no record lost on the way). A difference of at most
+    unmatched_allowed(dequeues) records in total is accepted (user, 2026-12-21: one drop row more than the kernel
+    counted in 1.45 M packets, a packet caught at the tracer's stop)."""
     if row["n_enq"] < 0:
         return False, "no counters"
     rows = (row["rows_dequeue"], row["rows_drop"], row["rows_nohit"], row.get("rows_requeue", row["n_requeue"]))
     kernel = (row["n_deq"], row["n_drop"], row["n_nohit"], row["n_requeue"])
-    if rows != kernel:
+    diff = sum(abs(int(a) - int(b)) for a, b in zip(rows, kernel))
+    if diff > unmatched_allowed(row["n_deq"]):
         return False, f"rows (deq, drop, nohit, requeue) {rows} != kernel counters {kernel}"
     return True, ""
 
@@ -605,6 +612,40 @@ def identity(row: dict) -> tuple[bool, str]:
 def read_sender_packets(path: Path):
     import pandas as pd
     return pd.read_csv(path)
+
+
+def sender_sessions(pub_dir: Path, sid: str) -> list[str]:
+    """File stems of a subscriber's sessions in send order: <sid>, then <sid>_2, <sid>_3, ... (a subscriber that
+    leaves and joins again gets a new session; the router sees all of them on the same address pair)."""
+    import re
+    more = sorted((int(m.group(1)), f"{sid}_{m.group(1)}") for p in pub_dir.glob(f"{sid}_*-pkts.csv")
+                  if (m := re.fullmatch(re.escape(sid) + r"_(\d+)-pkts\.csv", p.name)))
+    return ([sid] if (pub_dir / f"{sid}-pkts.csv").exists() else []) + [stem for _, stem in more]
+
+
+def read_sender_sessions(pub_dir: Path, sid: str):
+    """Every session's <stem>-pkts.csv of a subscriber, one table in send order; pn is offset per session so it stays
+    unique (session k's pn + the sum of (max pn + 1) of the sessions before it); column `session` = file stem."""
+    import pandas as pd
+    parts, off = [], 0
+    for stem in sender_sessions(pub_dir, sid):
+        s = read_sender_packets(pub_dir / f"{stem}-pkts.csv")
+        s = s.assign(pn=s["pn"] + off, session=stem)
+        off = int(s["pn"].max()) + 1 if len(s) else off
+        parts.append(s)
+    return pd.concat(parts, ignore_index=True) if parts else None
+
+
+def first_ack_sessions(pub_dir: Path, s) -> "np.ndarray":
+    """first_ack_us over the sessions of read_sender_sessions' table s, indexed by its offset pn (-1: never acked,
+    or the session has no <stem>-pktacks.csv)."""
+    import numpy as np
+    out = []
+    for stem, g in s.groupby("session", sort=False):
+        n = int(g["pn"].max()) + 1 - sum(len(a) for a in out)
+        acks = pub_dir / f"{stem}-pktacks.csv"
+        out.append(first_ack_us(acks, n - 1) if acks.exists() else np.full(n, -1, dtype=np.int64))
+    return np.concatenate(out) if out else np.array([], dtype=np.int64)
 
 
 def first_ack_us(path: Path, max_pn: int):
@@ -651,6 +692,82 @@ def match_flow(router_t_enq_us, router_len, send_us, size) -> tuple[list[int], f
             matched += 1
             i = k + 1
     return out, (matched / len(out) if out else 0.0)
+
+
+def flow_hop(table, src: str, dst: str) -> dict | None:
+    """One flow's packets at one egress in arrival order, for match_path: row (table index), arr_ns (enqueue; the
+    dequeue time where the enqueue record is missing), deq_ns (-1 = dropped here), len. UDP packets of at least
+    MATCH_MIN_LEN (the sender log has no pure-ACK packets). None: the flow does not cross this egress."""
+    import numpy as np
+    f = table[(table["saddr"] == src) & (table["daddr"] == dst) & (table["proto"] == 17)
+              & (table["len"] >= MATCH_MIN_LEN)]
+    if not len(f):
+        return None
+    enq, deq = f["t_enq_ns"].to_numpy(np.int64), f["t_deq_ns"].to_numpy(np.int64)
+    arr = np.where(enq >= 0, enq, deq)
+    o = np.argsort(arr, kind="stable")
+    return {"row": f.index.to_numpy()[o], "arr_ns": arr[o], "len": f["len"].to_numpy(np.int64)[o],
+            "deq_ns": np.where(f["kind"].to_numpy() == "drop", -1, deq)[o]}
+
+
+def match_path(hops: dict[str, dict], send_us, size) -> dict[str, tuple["np.ndarray", float]]:
+    """{iface: (sender index per packet of hops[iface], -1 = unknown; match rate)} along one flow's path.
+    hops: {iface: flow_hop(...)}. The sender log is matched by order + size (match_flow) only at the first traced
+    egress, before which nothing is lost. From there the flow is followed: what leaves one egress, in dequeue order,
+    is what arrives at the next. Matching every egress against the sender log loses its place for good after more
+    than MATCH_LOOKAHEAD lost packets in a row (user, 2026-12-22).
+    Guard: where the number of arrivals differs from the number that left the egress before (a tracer lost events,
+    loss on the link), the ranks mean nothing: every index is -1 and the rate 0 from there on. Else the rate is the
+    share of packets that have a sender packet of the same size."""
+    import numpy as np
+    out, left = {}, None
+    # a flow reaches the egresses of its path one after the other, so its first arrivals give their order
+    for iface, h in sorted(hops.items(), key=lambda kv: kv[1]["arr_ns"][0]):
+        n = len(h["row"])
+        if left is None:
+            idx = np.array(match_flow((h["arr_ns"] // 1000).tolist(), h["len"].tolist(), list(send_us), list(size))[0],
+                           dtype=np.int64)
+            rate = float(np.mean(idx >= 0))
+        elif len(left[0]) == n:
+            idx = np.where(left[1] == h["len"], left[0], -1)
+            rate = float(np.mean(idx >= 0))
+        else:
+            idx, rate = np.full(n, -1, dtype=np.int64), 0.0
+        out[iface] = (idx, rate)
+        if left is not None and len(left[0]) != n:
+            left = (np.array([], dtype=np.int64),) * 2      # nothing after a broken hop can be followed
+            continue
+        gone = np.flatnonzero(h["deq_ns"] >= 0)
+        gone = gone[np.argsort(h["deq_ns"][gone], kind="stable")]
+        left = (idx[gone], h["len"][gone])
+    return out
+
+
+def trace_tables(run_dir: Path, ifaces: list[str]):
+    """(iface, table with the columns match_run needs) of every traced egress, read one at a time."""
+    for iface in ifaces:
+        path = packets_path(run_dir / TRACE_DIR, iface)
+        if path.exists():
+            yield iface, read_packets(path, usecols=["kind", "t_enq_ns", "t_deq_ns", "saddr", "daddr", "proto", "len"])
+
+
+def match_run(run_dir: Path, tables, flows: dict[str, tuple[str, str, str]]) -> dict[tuple[str, str], dict]:
+    """match_path for every flow of a run: {(iface, subscriber): {"row", "idx", "rate"}}.
+    tables: iterable of (iface, packet table), read one at a time; flows as in health()."""
+    hops: dict[str, dict[str, dict]] = {}
+    for iface, table in tables:
+        for sid, (_, src, dst) in flows.items():
+            h = flow_hop(table, src, dst)
+            if h is not None:
+                hops.setdefault(sid, {})[iface] = h
+    out = {}
+    for sid, per in hops.items():
+        s = read_sender_sessions(run_dir / "publishers" / flows[sid][0], sid)
+        if s is None:
+            continue
+        for iface, (idx, rate) in match_path(per, s["send_mono_us"].tolist(), s["size"].tolist()).items():
+            out[iface, sid] = {"row": per[iface]["row"], "idx": idx, "rate": rate}
+    return out
 
 
 # ── per-run health check ──────────────────────────────────────────────────
@@ -707,16 +824,21 @@ def service_stats(table, epoch_mono_ns: int, caps: list[tuple[float, float]],
     the netem delay in force) before packet i left. HTB releases i+1 once it has paid for
     packet i, so the ideal gap is packet i's serialization time 8 len[i] / C.
     gap_p50 / gap_p99: gap / ideal; gap_within10: share of backlogged gaps within +-10 %;
-    gap_within_tol: share within max(10 % of ideal, GAP_TOL_FLOOR_NS) (the gated share);
+    gap_within_tol: share within max(10 % of ideal, GAP_TOL_FLOOR_NS), all backlogged gaps (information);
+    gap_within_tol_steady: the same share without the HTB token burst at the start of each busy period
+    (the gated share, user 2026-12-21): gaps whose packet began within the first
+    shaping.htb_burst_bytes(C) + BURST_SLACK_PKTS full packets of the busy period, which HTB may send back to
+    back after idle; burst_gaps: how many gaps that left out;
     jitter_us_p1 / jitter_us_p99: gap - ideal in microseconds;
     win20_n / win20_within5: busy periods (chains of backlogged gaps) cut into consecutive
     windows from their start (20 ms, longer below 15 Mb/s: window_ns); share of windows whose
     dequeued bytes are within +-5 % of C x window (windows with a capacity change inside are
     skipped); win_ms: the longest window used."""
     import numpy as np
+    from quiclab.orchestrator.shaping import htb_burst_bytes
     nan = float("nan")
     out = {"gaps": 0, "gap_p50": nan, "gap_p99": nan, "gap_within10": nan, "gap_within_tol": nan,
-           "jitter_us_p1": nan, "jitter_us_p99": nan, "win20_n": 0, "win20_within5": nan}
+           "gap_within_tol_steady": nan, "burst_gaps": 0, "jitter_us_p1": nan, "jitter_us_p99": nan, "win20_n": 0, "win20_within5": nan}
     d = table[table["kind"] == "dequeue"].sort_values("t_deq_ns", kind="stable")
     t_deq, t_enq, length = (d[c].to_numpy(dtype=np.int64) for c in ("t_deq_ns", "t_enq_ns", "len"))
     if len(t_deq) < 3:
@@ -735,12 +857,22 @@ def service_stats(table, epoch_mono_ns: int, caps: list[tuple[float, float]],
     ideal = 8 * length[:-1][busy] / cap_at(t_deq[1:][busy]) * 1e9
     ratio = gap / ideal
     dev = gap - ideal
+    within = np.abs(dev) <= np.maximum(0.10 * ideal, GAP_TOL_FLOOR_NS)
+    idx = np.flatnonzero(busy)
+    new_period = np.r_[True, np.diff(idx) > 1]
+    first = idx[new_period]
+    # bytes dequeued in the busy period before the packet whose serialization the gap measures
+    pid = np.cumsum(new_period) - 1
+    cum_len = np.r_[0, np.cumsum(length)]
+    before = cum_len[idx] - cum_len[first[pid]]
+    allow = np.array([htb_burst_bytes(c / 1e6) for c in cap_at(t_deq[first])])[pid] + BURST_SLACK_PKTS * MTU_BYTES
+    steady = before >= allow
     out.update(gaps=int(len(ratio)), gap_p50=float(np.median(ratio)), gap_p99=float(np.quantile(ratio, 0.99)),
                gap_within10=float(np.mean(np.abs(ratio - 1) <= 0.10)),
-               gap_within_tol=float(np.mean(np.abs(dev) <= np.maximum(0.10 * ideal, GAP_TOL_FLOOR_NS))),
+               gap_within_tol=float(np.mean(within)),
+               gap_within_tol_steady=float(np.mean(within[steady])) if steady.any() else nan,
+               burst_gaps=int((~steady).sum()),
                jitter_us_p1=float(np.quantile(dev, 0.01)) / 1e3, jitter_us_p99=float(np.quantile(dev, 0.99)) / 1e3)
-    idx = np.flatnonzero(busy)
-    first = idx[np.r_[True, np.diff(idx) > 1]]
     last = idx[np.r_[np.diff(idx) > 1, True]] + 1          # a busy period covers packets first .. last
     cum = np.r_[0, np.cumsum(length)]
     ok, win_max = [], 0
@@ -781,7 +913,9 @@ def health(run_dir: Path, *, on: bool, scenario=None, epoch_mono_ns: int = 0,
         counts = counts or []
         values["tracer_started"] = int(bool(tracers) and all(t.started_ns > 0 for t in tracers))
         values["tracer_stopped_clean"] = int(bool(tracers) and all(t.stopped_clean for t in tracers))
-        values["lost_events"] = sum(max(0, r["lost_events"]) for r in counts) if counts else -1
+        # one bpftrace per router: its lost count is repeated on every interface row, so count it once
+        per_router = {r["router"]: max(0, r["lost_events"]) for r in counts}
+        values["lost_events"] = sum(per_router.values()) if counts else -1
         if not tracers:
             reasons.append("no traced interface")
         for t in tracers:
@@ -839,18 +973,21 @@ def health(run_dir: Path, *, on: bool, scenario=None, epoch_mono_ns: int = 0,
                     values[f"{iface}.interdeq_ratio_p99"] = round(sv["gap_p99"], 3)
                     values[f"{iface}.interdeq_within10"] = round(sv["gap_within10"], 5)
                     values[f"{iface}.interdeq_within_tol"] = round(sv["gap_within_tol"], 5)
+                    values[f"{iface}.interdeq_within_tol_steady"] = round(sv["gap_within_tol_steady"], 5)
+                    values[f"{iface}.interdeq_burst_gaps"] = sv["burst_gaps"]
                     values[f"{iface}.interdeq_jitter_us_p1"] = round(sv["jitter_us_p1"], 2)
                     values[f"{iface}.interdeq_jitter_us_p99"] = round(sv["jitter_us_p99"], 2)
                     values[f"{iface}.interdeq_gaps"] = sv["gaps"]
                     values[f"{iface}.win20_n"] = sv["win20_n"]
                     values[f"{iface}.win20_within5"] = round(sv["win20_within5"], 5)
                     values[f"{iface}.win_ms"] = sv.get("win_ms", "")
-                    for sid, (pub, src, dst) in (flows or {}).items():
-                        rate = sender_match_rate(run_dir, pub, sid, table, src, dst)
-                        if rate is not None:
-                            values[f"{iface}.match.{sid}"] = round(rate, 4)
                 except Exception as e:  # noqa: BLE001
                     reasons.append(f"{iface}: health read failed: {e!r}")
+        try:
+            matched = match_run(run_dir, trace_tables(run_dir, [r["iface"] for r in counts]), flows or {})
+            values.update({f"{iface}.match.{sid}": round(m["rate"], 4) for (iface, sid), m in matched.items()})
+        except Exception as e:  # noqa: BLE001
+            reasons.append(f"sender match failed: {e!r}")
         rates = [v for k, v in values.items() if ".match." in k]
         values["match_rate_min"] = round(min(rates), 4) if rates else ""
         values["bytes_router_trace"] = _dir_bytes(run_dir / TRACE_DIR)
@@ -869,21 +1006,6 @@ def health(run_dir: Path, *, on: bool, scenario=None, epoch_mono_ns: int = 0,
                 f"match min {values['match_rate_min']}; {values['bytes_written'] / 1e6:.1f} MB"
                 + (f"; {values['invalid_reasons']}" if reasons else ""))
     return values, line
-
-
-def sender_match_rate(run_dir: Path, pub: str, sid: str, table, src: str, dst: str) -> float | None:
-    pkts = run_dir / "publishers" / pub / f"{sid}-pkts.csv"
-    if not pkts.exists():
-        return None
-    f = table[(table["daddr"] == dst) & (table["saddr"] == src) & (table["proto"] == 17)
-              & (table["len"] >= MATCH_MIN_LEN)]
-    if not len(f):
-        return None
-    f = f.sort_values("t_enq_ns", kind="stable")
-    s = read_sender_packets(pkts)
-    _, rate = match_flow((f["t_enq_ns"] // 1000).tolist(), f["len"].tolist(),
-                         s["send_mono_us"].tolist(), s["size"].tolist())
-    return rate
 
 
 def read_health(run_dir: Path) -> dict[str, str]:

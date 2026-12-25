@@ -139,7 +139,7 @@ python -m quiclab run -c configs/topologies/shared.yaml -s configs/scenarios/sha
 Run it in tmux. 250 runs of 600 s take about 73 h.
 
 ```bash
-bash scripts/run_k8.sh smoke rate          # short check runs; also: cc, topo, events
+bash scripts/run_k8.sh smoke rate          # short check runs; also: cc, topo, events, retest
 bash scripts/run_k8.sh seed 1 <folder>     # every scenario once
 bash scripts/run_k8.sh seed 2 <folder>     # every scenario again, same folder
 ```

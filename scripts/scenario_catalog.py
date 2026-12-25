@@ -287,11 +287,32 @@ def aqm_section():
 
 # ── measured calm load ───────────────────────────────────────────────────
 
+def salvo_spans(run, rd: Path) -> list[tuple[float, float]]:
+    """(first start, last done) + CALM_MARGIN of each salvo (web / short TCP), in run seconds: under load its flows
+    end seconds after the stimulus window (smoke rate G3: up to 6.8 s, 6.7 % of salvo bytes; one 489 MB flow ran
+    until the salvo was cut at d + SALVO_TAIL_S), which is not calm."""
+    import yaml
+    events = yaml.safe_load((rd / "scenario.yaml").read_text()).get("events") or [] if (rd / "scenario.yaml").exists() else []
+    cut = {e["id"]: e["at_s"] + e["duration_s"] for e in events if e.get("type") == "salvo"}
+    out = []
+    for f in sorted((rd / "traffic").glob("salvo*-flows.csv")):
+        x = pd.read_csv(f, usecols=["start_us", "done_us"])
+        if not len(x):
+            continue
+        done = x.done_us[x.done_us > 0]
+        end = run.t_unix_us(int(done.max())) if len(done) else -np.inf
+        if (x.done_us <= 0).any():     # a flow still running when the salvo process was cut (Pareto tail)
+            end = max(end, cut.get(f.name[:-len("-flows.csv")], run.duration))
+        out.append((run.t_unix_us(int(x.start_us.min())) - CALM_MARGIN, end + CALM_MARGIN))
+    return out
+
+
 def calm_load(rd: Path):
     try:
         run = d.Run(rd)
         windows = json.loads((rd / "grouping" / "windows.json").read_text()) if (rd / "grouping" / "windows.json").exists() else []
         busy = [(w["start"] - CALM_MARGIN, w["end"] + CALM_MARGIN) for w in windows]
+        busy += salvo_spans(run, rd)
 
         def calm(t):
             ok = (t >= d.WARMUP_S) & (t <= run.duration - d.SHUTDOWN_S)

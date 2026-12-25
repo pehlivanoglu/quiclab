@@ -16,7 +16,7 @@ def health(**over) -> dict:
     for i in ("r-eth1", "pub-eth0"):
         h.update({f"{i}.rows_match": "1", f"{i}.deq": "100000", f"{i}.unmatched_deq": "3",
                   f"{i}.unmatched_deq_max_200ms": "1", f"{i}.unmatched_enq": "2", f"{i}.unmatched_enq_max_200ms": "1",
-                  f"{i}.interdeq_within10": "0.98", f"{i}.interdeq_within_tol": "0.998", f"{i}.interdeq_ratio_p99": "1.03", f"{i}.interdeq_gaps": "50000",
+                  f"{i}.interdeq_within10": "0.98", f"{i}.interdeq_within_tol": "0.97", f"{i}.interdeq_within_tol_steady": "0.955", f"{i}.interdeq_ratio_p99": "1.03", f"{i}.interdeq_gaps": "50000",
                   f"{i}.win20_n": "500", f"{i}.win20_within5": "0.999"})
     h.update(over)
     return h
@@ -37,19 +37,19 @@ def test_check4_gates_targets_only(tmp_path):
     res = v3_gate.check_health(rd, health(), PLAN, [])
     assert res["ok"] and res["egress"]["r-eth1"]["role"] == "target" and res["egress"]["pub-eth0"]["role"] == "info"
     # the publisher egress may break every rule without failing the gate
-    bad_pub = {"pub-eth0.unmatched_enq": "60", "pub-eth0.interdeq_within_tol": "0.6", "pub-eth0.unmatched_enq_max_200ms": "5"}
+    bad_pub = {"pub-eth0.unmatched_enq": "60", "pub-eth0.interdeq_within_tol_steady": "0.6", "pub-eth0.unmatched_enq_max_200ms": "5"}
     res = v3_gate.check_health(rd, health(**bad_pub), PLAN, [])
     assert res["ok"] and res["egress"]["pub-eth0"]["accounting_ok"] is False
     for bad in ({"lost_events": "1"}, {"cpu_idle_min": "0.3"}, {"r-eth1.rows_match": "0"},
                 {"r-eth1.unmatched_deq": "6"}, {"r-eth1.unmatched_enq_max_200ms": "3"},
-                {"r-eth1.interdeq_within_tol": "0.985"}, {"r-eth1.win20_within5": "0.97"}):
+                {"r-eth1.interdeq_within_tol_steady": "0.945"}, {"r-eth1.win20_within5": "0.97"}):
         assert not v3_gate.check_health(rd, health(**bad), PLAN, [])["ok"], bad
 
 
 def test_check4_allowance_and_not_evaluated(tmp_path):
     rd = run_dir(tmp_path)
     small = {"r-eth1.deq": "17000", "r-eth1.unmatched_deq": "3", "r-eth1.interdeq_gaps": "800",
-             "r-eth1.interdeq_within_tol": "0.5"}
+             "r-eth1.interdeq_within_tol_steady": "0.5"}
     res = v3_gate.check_health(rd, health(**small), PLAN, [])
     e = res["egress"]["r-eth1"]
     assert res["ok"] and e["allowed"] == 3 and e["service"] == "not evaluated"
@@ -132,3 +132,38 @@ def test_reaction_table_reps_side_by_side(tmp_path):
     assert "| C2 | BG-CBR surge | s030u070 | pfifo | u 1.3 | 0.50 (1) | 0.45 (1) |" in text
     assert "| C5 | TCP surge | s030u070 | pfifo | cubic n=2 d=5 | 0.80 (1) | 0.82 (1) |" in text
     assert "| M3 | BG-BURSTY / BG-MIX surge | bgmix | pfifo | u 1.3 | 0.70 (1) | 0.60 (1) |" in text
+
+
+def _counts(rd, rows_drop: int):
+    (rd / "router-trace" / "tracer-counts.csv").write_text(
+        "router,iface,lost_events,n_enq,n_deq,n_drop,n_requeue,n_nohit,rows_dequeue,rows_drop,rows_nohit,rows_requeue\n"
+        f"r,r-eth1,0,106000,100000,6000,0,0,100000,{rows_drop},0,0\n")
+
+
+def test_check4_accepts_a_row_difference_within_the_allowance(tmp_path):
+    # user 2026-12-21: one drop row more than the kernel counted is not a failure (allowed = max(3, 5e-5 x deq))
+    rd = run_dir(tmp_path)
+    _counts(rd, 6001)
+    assert v3_gate.check_health(rd, health(**{"r-eth1.rows_match": "0"}), PLAN, [])["ok"]
+    _counts(rd, 6010)
+    assert not v3_gate.check_health(rd, health(**{"r-eth1.rows_match": "0"}), PLAN, [])["ok"]
+
+
+def test_check1_cubic_off_point_is_reported_not_failed(tmp_path, monkeypatch):
+    calm = {"egress": {"r->switch": {"load": 0.57, "video_share": 0.37 * v3_gate.SHARE_HEADER}}}
+    monkeypatch.setattr(v3_gate.scenario_catalog, "calm_load", lambda rd: calm)
+    plan = {"U": 0.6, "s": 0.4, "egress": {"main": {"hop": "r->switch", "shaped": True}}}
+    res = v3_gate.check_load_share(tmp_path, {**plan, "cc": "bbr2"})
+    assert res["ok"] is False and v3_gate._mark(res) == "FAIL"
+    res = v3_gate.check_load_share(tmp_path, {**plan, "cc": "cubic"})
+    assert res["ok"] and v3_gate._mark(res) == "reported" and res["egress"]["main"]["ok"] is False
+
+
+def test_check1_hchurn_below_plan_is_reported(tmp_path, monkeypatch):
+    plan = {"U": 0.8, "s": 0.4, "type": "hchurn", "cc": "bbr3", "egress": {"main": {"hop": "r->switch", "shaped": True}}}
+    calm = {"egress": {"r->switch": {"load": 0.73, "video_share": 0.335 * v3_gate.SHARE_HEADER}}}
+    monkeypatch.setattr(v3_gate.scenario_catalog, "calm_load", lambda rd: calm)
+    res = v3_gate.check_load_share(tmp_path, plan)
+    assert res["ok"] and v3_gate._mark(res) == "reported"
+    calm["egress"]["r->switch"].update(load=0.88, video_share=0.46 * v3_gate.SHARE_HEADER)   # above the plan: a fault
+    assert v3_gate.check_load_share(tmp_path, plan)["ok"] is False

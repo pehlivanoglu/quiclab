@@ -55,9 +55,10 @@ UDP background does not react to congestion. Under overload the video is then th
 |---|---|
 | pfifo | 50 or 100 ms of the link's rate, at least 20 packets |
 | RED | thresholds 15 / 45 ms, limit 150 ms of the link's rate |
-| CoDel, PIE, fq_codel | kernel defaults; target 5 ms (CoDel, fq_codel) and 15 ms (PIE) |
+| CoDel, PIE | kernel targets (5 ms, 15 ms); in K8 the limit is 150 ms of the link's rate, at least 1000 packets |
+| fq_codel | kernel defaults, target 5 ms |
 
-ECN is off. PIE and CoDel keep the kernel's limit of 1000 packets, which is only 150 ms at 80 Mb/s and shorter on faster links. The planned fix is in [TODO](../TODO.md).
+ECN is off.
 
 Qdisc chain on a router egress: `htb 5: → class 5:1 → [netem 10:] → AQM 20:`. Client queues under fq_codel and cake: [per-flow-queue-counters.md](per-flow-queue-counters.md).
 

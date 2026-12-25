@@ -14,13 +14,13 @@ Checks:
    every interface (<run>/offloads.csv).
  4 GT-Q health (rules of 2026-11-14, see check_health), gated on the run's bottleneck targets:
    rows = kernel counters; unmatched packets <= max(3, 5e-5 x dequeues) per kind and <= 2 per
-   200 ms window; with >= 1000 backlogged gaps: gaps within max(10 %, 15 us) of ideal for >= 99 % and
+   200 ms window; with >= 1000 backlogged gaps: gaps within max(10 %, 15 us) of ideal for >= 95 % (HTB burst at a busy period start left out) and
    20 ms windows within +-5 % for >= 99 %; lost events 0 and CPU idle >= 35 % for the run.
  5 per surge window: background + surge arriving at the target (v3_stimuli) within SURGE_TOL of
    the planned U(1 - s) + (u - U); u is the stimulus intensity, the video's reaction is an outcome.
  6 background not phase-locked: power of the background's 5 ms byte counts (qtraffic
    *-sent5.csv, summed per egress) at 1 Hz and 30 Hz (3 bins) not above PEAK_FACTOR x the
-   median of the bins within 0.5 Hz.
+   median of the bins within 0.5 Hz. Reported only (user, 2026-12-22), like 5 in the smoke sets.
 """
 
 from __future__ import annotations
@@ -43,9 +43,9 @@ import gt1  # noqa: E402
 import scenario_catalog  # noqa: E402
 
 LOAD_TOL, SHARE_TOL, SURGE_TOL = 0.03, 0.03, 0.05     # (S)
-SHARE_HEADER = 0.96                                    # (M) docs/scenario-catalog.md: video-only egress shows 0.96
+SHARE_HEADER = 0.96                                    # (M) docs/archive/scenario-catalog.md: video-only egress shows 0.96
 CPU_IDLE_MIN = 0.35                                    # (S)
-GAP_SHARE, WIN_SHARE = 0.99, 0.99                      # (S) check 4b (2026-11-14): +-10 % per gap, +-5 % per 20 ms
+GAP_SHARE, WIN_SHARE = 0.95, 0.99   # (S) check 4b: gaps 0.95 (user 2026-12-21, was 0.99), +-5 % per 20 ms windows 0.99
 MIN_GAPS = 1000                                        # (S) check 4b evaluated only with this many backlogged gaps
 PEAK_FACTOR = 10.0                                     # (T) "a peak above its neighbours", as a number (accepted 2026-11-14)
 PEAK_WINDOW_S = 0.2                                    # (S) keyframe queueing peak: 200 ms after the keyframe
@@ -77,6 +77,13 @@ def _num(x, default=np.nan):
         return default
 
 
+def _int_or(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return v
+
+
 def check_load_share(rd: Path, plan: dict) -> dict:
     res = scenario_catalog.calm_load(rd)
     out, ok = {}, True
@@ -99,6 +106,16 @@ def check_load_share(rd: Path, plan: dict) -> dict:
         out[name] = {"hop": e["hop"], "load": m["load"], "U": u_e, "share": round(share, 3) if share else None,
                      "s": s_e, "ok": good}
         ok &= good
+    if not ok and plan.get("cc") == "cubic":
+        # user 2026-12-21: CUBIC under-delivers the video at the planned point (s 0.36-0.38 for 0.40 in two runs);
+        # a CCA outcome, reported with the measured U / s, not a testbed failure
+        return {"ok": True, "reported": "CUBIC off the planned point; measured U / s reported", "egress": out}
+    if not ok and plan.get("type") == "hchurn" and all(
+            v.get("ok") or (v.get("share") is not None and v["share"] < v["s"] and v["load"] < v["U"])
+            for v in out.values()):
+        # user 2026-12-21: churned subscribers are away part of the run, so video demand and load sit below the plan
+        # (smoke retest PAR3: s 0.34-0.38 for 0.40, 0.30-0.35 expected from time away); below the plan only
+        return {"ok": True, "reported": "hchurn: subscribers away lower s / U; measured U / s reported", "egress": out}
     return {"ok": ok, "egress": out}
 
 
@@ -167,7 +184,8 @@ def _service_from_trace(rd: Path, iface: str, hop: str) -> dict:
     h = tuple(hop.split("->"))
     sv = rt.service_stats(rt.read_packets(rt.packets_path(rd / "router-trace", iface)), d.Run(rd).epoch_mono_ns,
                           rt.capacity_timeline(sc, h), rt.delay_timeline(sc, h))
-    return {"gap_within_tol": sv["gap_within_tol"], "jitter_us_p1": round(sv["jitter_us_p1"], 2),
+    return {"gap_within_tol": sv["gap_within_tol"], "gap_within_tol_steady": sv["gap_within_tol_steady"],
+            "burst_gaps": sv["burst_gaps"], "jitter_us_p1": round(sv["jitter_us_p1"], 2),
             "jitter_us_p99": round(sv["jitter_us_p99"], 2), "win20_n": sv["win20_n"],
             "win20_within5": sv["win20_within5"], "win_ms": sv.get("win_ms"), "recomputed": True}
 
@@ -187,7 +205,9 @@ def check_health(rd: Path, h: dict, plan: dict | None = None, wins: list[dict] |
           <= max(3, 5e-5 x dequeues); <= 2 of either kind in any 200 ms window;
       4b  only with >= MIN_GAPS backlogged gaps (else "not evaluated"): gap within
           max(10 %, 15 us) of the previous packet's serialization time for >= GAP_SHARE of gaps
-          (router_trace.GAP_TOL_FLOOR_NS; the plain +-10 % share is information), and bytes per backlogged
+          (router_trace.GAP_TOL_FLOOR_NS; the plain +-10 % share is information), the HTB token burst at the
+          start of each busy period left out (gap_within_tol_steady, user 2026-12-21; the share over all
+          gaps is information), and bytes per backlogged
           20 ms window within +-5 % of C x 20 ms for >= WIN_SHARE of windows.
     Global: bpftrace lost events 0; host CPU idle >= CPU_IDLE_MIN in every second.
     Every other traced egress (publisher, sub-ctrl, ...) is reported, not gated."""
@@ -198,6 +218,8 @@ def check_health(rd: Path, h: dict, plan: dict | None = None, wins: list[dict] |
     if meta.exists():
         hop_of = {r["iface"]: r["hop"] for r in csv.DictReader(meta.open())}
     targets = target_hops(plan or {}, wins or [])
+    counts_csv = rd / "router-trace" / "tracer-counts.csv"
+    counts = {r["iface"]: r for r in csv.DictReader(counts_csv.open())} if counts_csv.exists() else {}
     ifaces = sorted(k[:-len(".rows_match")] for k in h if k.endswith(".rows_match"))
     per, ok = {}, lost == 0 and bool(ifaces)
     for i in ifaces:
@@ -209,19 +231,22 @@ def check_health(rd: Path, h: dict, plan: dict | None = None, wins: list[dict] |
                "unmatched_deq": int(g("unmatched_deq", -1)), "unmatched_deq_max_200ms": int(g("unmatched_deq_max_200ms", -1)),
                "unmatched_enq": int(g("unmatched_enq", -1)), "unmatched_enq_max_200ms": int(g("unmatched_enq_max_200ms", -1)),
                "gaps": int(g("interdeq_gaps", 0)), "gap_within10": g("interdeq_within10"), "gap_p99": g("interdeq_ratio_p99"),
-               "gap_within_tol": g("interdeq_within_tol"), "jitter_us_p1": g("interdeq_jitter_us_p1"),
+               "gap_within_tol": g("interdeq_within_tol"), "gap_within_tol_steady": g("interdeq_within_tol_steady"),
+               "burst_gaps": int(g("interdeq_burst_gaps", 0)), "jitter_us_p1": g("interdeq_jitter_us_p1"),
                "jitter_us_p99": g("interdeq_jitter_us_p99"),
                "win20_n": int(g("win20_n", 0)), "win20_within5": g("win20_within5")}
+        if row["rows_match"] == 0 and i in counts:   # health written before the row tolerance: re-judge
+            row["rows_match"] = int(rt.rows_match({k: _int_or(v) for k, v in counts[i].items()})[0])
         acct = (row["rows_match"] == 1 and all(0 <= row[f"unmatched_{k}"] <= allowed for k in ("deq", "enq"))
                 and all(0 <= row[f"unmatched_{k}_max_200ms"] <= rt.UNMATCHED_MAX_200MS for k in ("deq", "enq")))
-        stale = np.isnan(row["gap_within_tol"]) or (   # health file from before the tolerance / window rule
+        stale = np.isnan(row["gap_within_tol_steady"]) or (   # health file from before the burst / window rule
             f"{i}.win_ms" not in h and rt.window_ns(_cap_of(plan, row["hop"]) * 1e6) > rt.WIN20_NS)
         if stale and row["role"] == "target" and row["gaps"] >= MIN_GAPS:
             row.update(_service_from_trace(rd, i, row["hop"]))
         if row["gaps"] < MIN_GAPS:
             svc = None
         else:
-            svc = bool(row["gap_within_tol"] >= GAP_SHARE and (row["win20_n"] == 0 or row["win20_within5"] >= WIN_SHARE))
+            svc = bool(row["gap_within_tol_steady"] >= GAP_SHARE and (row["win20_n"] == 0 or row["win20_within5"] >= WIN_SHARE))
         row.update(accounting_ok=acct, service_ok=svc,
                    service="not evaluated" if svc is None else ("ok" if svc else "FAIL"))
         row["ok"] = bool(acct and svc is not False) if row["role"] == "target" else None
@@ -299,7 +324,10 @@ def check_phase_lock(rd: Path, plan: dict) -> dict:
             res[f"{f0:g}Hz"] = round(ratio, 2)   # key "1Hz" at the default GOP, as before
             ok &= ratio <= PEAK_FACTOR
         out[egress] = res
-    return {"ok": bool(ok), "peak_over_median": out}
+    # reported, not gated (user, 2026-12-22): peaks came from the background's own period (fixed TCP packet spacing
+    # aliased to 30 Hz, the 2 s / 2 s on-off cycle at 1 Hz), not from a lock to the video
+    return {"ok": True, "peak_over_median": out,
+            **({} if ok else {"reported": f"peak over {PEAK_FACTOR:g} x the median near the GOP or frame rate"})}
 
 
 def keyframe_peaks(rd: Path, plan: dict, wins: list[dict]) -> dict:
@@ -369,12 +397,17 @@ def run_checks(rd: Path) -> dict:
             out[name] = fn()
         except Exception as e:  # noqa: BLE001
             out[name] = {"ok": False, "error": repr(e)}
-    (rd / "v3-checks.json").write_text(json.dumps(out, indent=1, default=str))
+    try:
+        (rd / "v3-checks.json").write_text(json.dumps(out, indent=1, default=str))
+    except OSError as e:   # a run whose container died leaves a root-owned folder; the report still needs its row
+        out["write_error"] = repr(e)
     return out
 
 
 def _mark(c) -> str:
     v = c.get("ok") if isinstance(c, dict) else None
+    if isinstance(c, dict) and c.get("reported"):
+        return "reported"
     return "-" if v is None else ("ok" if v else "FAIL")
 
 
@@ -431,15 +464,15 @@ def gate_report(run_dirs: list[Path], smoke: bool = False) -> tuple[bool, str]:
             L.append(f"- {r['run']} {n}/{i}: `{ln}`")
     L += ["", "## Check 4 per traced egress (target = gated; info = reported only)", "",
           "| run | hop | role | dequeues | unmatched deq / enq (allowed) | max per 200 ms deq / enq | 4a | "
-          "backlogged gaps | within max(10 %, 15 us) (within 10 %) | jitter us p1 / p99 | 20 ms windows within 5 % (n) | 4b |",
+          "backlogged gaps (HTB burst) | within max(10 %, 15 us) without burst / all gaps (within 10 %) | jitter us p1 / p99 | 20 ms windows within 5 % (n) | 4b |",
           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         h = r.get("4_health") or {}
         for i, v in (h.get("egress") or {}).items():
             L.append(f"| {r['run']} | {v['hop']} | {v['role']} | {v['dequeues']} | {v['unmatched_deq']} / "
                      f"{v['unmatched_enq']} ({v['allowed']:g}) | {v['unmatched_deq_max_200ms']} / "
-                     f"{v['unmatched_enq_max_200ms']} | {'ok' if v['accounting_ok'] else 'FAIL'} | {v['gaps']} | "
-                     f"{v['gap_within_tol']:.4f} ({v['gap_within10']:.4f}) | {v['jitter_us_p1']} / {v['jitter_us_p99']} | "
+                     f"{v['unmatched_enq_max_200ms']} | {'ok' if v['accounting_ok'] else 'FAIL'} | {v['gaps']} ({v.get('burst_gaps', 0)}) | "
+                     f"{v.get('gap_within_tol_steady', float('nan')):.4f} / {v['gap_within_tol']:.4f} ({v['gap_within10']:.4f}) | {v['jitter_us_p1']} / {v['jitter_us_p99']} | "
                      f"{v['win20_within5']} ({v['win20_n']}) | {v['service']} |")
     L += ["", "## Health, surge, phase-lock details", ""]
     for r in results:

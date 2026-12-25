@@ -5,7 +5,7 @@ The design of the current campaign (K8). Design of 2026-12-21, text updated 2026
 - **Run list:** [experiment-matrix-runs.csv](../../configs/experiment-matrix-runs.csv), one row per design, with every client's rate. `scripts/k8_suite.py` reads this file; it stays in `reports/` until the code is tidied.
 - **Sources for every value:** [experiment-matrix-references.md](experiment-matrix-references.md).
 - **What is run:** 125 designs × 2 seeds = 250 runs. The 12 ABR designs are skipped because ABR is not implemented.
-- **Random loss:** decided on 2026-12-21 to use 1 % only. The CSV and the tables below still have 5 % in L02, L04, L06, L08 and L10; the change is on branch `grouping-v2` (commit `15b6b37`). See [TODO](../TODO.md).
+- **Random loss:** 1 % only, decided on 2026-12-21. 5 % was dropped: in a smoke run BBRv2 cut the video to a share of 0.13 for a target of 0.30.
 
 ## Summary
 
@@ -13,7 +13,7 @@ The design of the current campaign (K8). Design of 2026-12-21, text updated 2026
 |---|---|---|
 | Main | 100 | All factors, balanced |
 | FQ-CoDel | 10 | Twins of main pfifo runs, only the qdisc changes |
-| Random loss | 10 | Twins of main runs plus Bernoulli loss 1 % or 5 % (RFC 8868 §4.2 levels), 2 per AQM |
+| Random loss | 10 | Twins of main runs plus Bernoulli loss 1 % (an RFC 8868 §4.2 level), 2 per AQM |
 | Join | 5 | Viewer join / churn scenarios |
 | ABR | 12 | Twins of main runs with basic bitrate adaptation on, 3 per CCA |
 | **Emulation total** | **137 designs × 2 seeds = 274 runs** (250 without ABR) | about 17.5 min wall per run (measured), so about 73 h for 250 runs |
@@ -267,22 +267,22 @@ Twins of 10 main pfifo runs: same seed, topology, clients, rates, event, path, C
 
 ## Random loss block: 10 runs
 
-Twins of main runs not used by the FQ block. Bernoulli loss on every client access link (both directions), at 1 % or 5 %, two of the loss rates RFC 8868 §4.2 lists (0, 1, 5, 10, 20 %).
+Twins of main runs not used by the FQ block. Bernoulli loss on every client access link (both directions), at 1 %, one of the loss rates RFC 8868 §4.2 lists (0, 1, 5, 10, 20 %).
 - **Balance:** each of the 5 AQMs gets one run at each loss level. Topology 1–3 per level, CCA 3/2/3/2.
 - **Analysis:** matched against the loss-free twin. Measures: false alarms and false merges caused by loss that is not congestion.
 
 | id | twin of | seed | topology | n | event | path | AQM | CCA | loss |
 |---|---|---|---|---|---|---|---|---|---|
 | L01 | M043 | 1001 | LEAF | 8 | tcp | D5-long-jitter | codel | Copa | 1.0 % |
-| L02 | M007 | 1023 | U4 | 4 | ramp | D2-default | codel | Copa | 5.0 % |
+| L02 | M007 | 1023 | U4 | 4 | ramp | D2-default | codel | Copa | 1.0 % |
 | L03 | M071 | 1013 | U3 | 4 | web | D4-default-jitter | mix | BBRv3 | 1.0 % |
-| L04 | M074 | 1010 | PAR3 | 16 | tcp | D3-mixed | mix | BBRv2 | 5.0 % |
+| L04 | M074 | 1010 | PAR3 | 16 | tcp | D3-mixed | mix | BBRv2 | 1.0 % |
 | L05 | M031 | 1025 | U4 | 16 | surge | D1-short | pfifo50 | BBRv2 | 1.0 % |
-| L06 | M067 | 1017 | SPLIT2 | 20 | web | D5-long-jitter | pfifo50 | CUBIC | 5.0 % |
+| L06 | M067 | 1017 | SPLIT2 | 20 | web | D5-long-jitter | pfifo50 | CUBIC | 1.0 % |
 | L07 | M037 | 1004 | LEAF | 12 | surge | D4-default-jitter | pie | CUBIC | 1.0 % |
-| L08 | M089 | 1021 | U4 | 8 | web | D3-mixed | pie | Copa | 5.0 % |
+| L08 | M089 | 1021 | U4 | 8 | web | D3-mixed | pie | Copa | 1.0 % |
 | L09 | M060 | 1011 | U3 | 8 | persist | D1-short | red | BBRv3 | 1.0 % |
-| L10 | M096 | 1019 | SPLIT2 | 12 | ramp | D3-mixed | red | BBRv2 | 5.0 % |
+| L10 | M096 | 1019 | SPLIT2 | 12 | ramp | D3-mixed | red | BBRv2 | 1.0 % |
 
 ## ABR block: 12 runs
 
@@ -366,7 +366,7 @@ CCA bbr 9 / cubic 9; pfifo 11 / CoDel 7. T3L exists only as 10 leaves × 10 clie
 - **HTB burst** grows with the link rate (0.25 ms of traffic), so high rates are not under-shaped.
 - **Flow share:** no flow takes more than 15 % of a bottleneck it crosses (25 % at s ≥ 0.5). The capacity floor guarantees it.
 - **Disk:** the runner warns below 50 GB and does not start a run below 20 GB.
-- **Known problem:** PIE and CoDel use the kernel's limit of 1000 packets, which is too short above about 80 Mb/s. See [TODO](../TODO.md).
+- **PIE and CoDel limit:** 150 ms of the link rate, at least 1000 packets (since 2026-12-25; before, the kernel's fixed 1000 packets filled up on fast links).
 
 ## Not implemented
 

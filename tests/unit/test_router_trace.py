@@ -227,6 +227,28 @@ def test_service_stats_ideal_is_the_previous_packet():
     assert sv["gap_p99"] == pytest.approx(1.0, abs=1e-3) and sv["gap_within10"] == 1.0
 
 
+def test_service_stats_leaves_out_htb_burst():
+    """Two busy periods at 100 Mb/s (15 kB bucket): the first packets of each leave back to back after idle.
+    Those gaps fail the per-gap tolerance; only the share past bucket + 2 full packets is gated."""
+    import pandas as pd
+    from quiclab.orchestrator.shaping import htb_burst_bytes
+    ser, n, burst_n = 96_000, 400, 10          # 1200 B at 100 Mb/s
+    deq, enq = [], []
+    for start in (10**9, 2 * 10**9):
+        t = start
+        for k in range(n):
+            deq.append(t)
+            enq.append(start)
+            t += 1_000 if k < burst_n else ser   # 10 packets leave 1 us apart, then the link rate
+    tab = pd.DataFrame({"kind": ["dequeue"] * len(deq), "t_enq_ns": enq, "t_deq_ns": deq, "len": [1200] * len(deq)})
+    sv = rt.service_stats(tab, 0, [(0.0, 100.0)])
+    assert sv["gap_within_tol"] < 0.99                     # all gaps: the bursts fail
+    assert sv["gap_within_tol_steady"] == 1.0
+    left_out = -(-(htb_burst_bytes(100.0) + rt.BURST_SLACK_PKTS * rt.MTU_BYTES) // 1200)
+    assert sv["burst_gaps"] == 2 * left_out
+    assert htb_burst_bytes(100.0) == 15 * 1024 and htb_burst_bytes(1000.0) == 31 * 1024
+
+
 def _health_run(tmp_path, lines, counters, lost=0, stopped=True):
     run = tmp_path / "run"
     (run / rt.TRACE_DIR).mkdir(parents=True)
@@ -306,6 +328,18 @@ def test_health_marks_lost_events_and_unclean_stop_invalid(tmp_path):
     run, tracer, counts = _health_run(tmp_path, TRAPS, COUNTS, lost=3)
     values, line = rt.health(run, on=True, tracers=[tracer], counts=counts)
     assert values["gt_q_invalid"] == 1 and "lost" in values["invalid_reasons"] and "INVALID" in line
+
+
+def test_health_counts_a_routers_lost_events_once(tmp_path):
+    # one bpftrace per router: its lost count repeats on every interface row of that router
+    run, tracer, counts = _health_run(tmp_path, TRAPS, COUNTS, lost=3)
+    counts = counts + [dict(counts[0], iface="router-eth2", ifindex=4)]
+    values, _ = rt.health(run, on=True, tracers=[tracer], counts=counts)
+    assert values["lost_events"] == 3
+
+
+def test_tracer_ring_buffer_is_16_mb_per_cpu():
+    assert rt.TRACER_ENV["BPFTRACE_PERF_RB_PAGES"] == "4096"
 
 
 def test_health_tracer_failed_to_start_is_invalid_but_written(tmp_path):
@@ -396,15 +430,68 @@ def test_a_few_late_nohits_are_reported_not_fatal(tmp_path):
     assert 2 <= rt.NOHIT_MAX_SHARE * 146_332
 
 
-def test_sender_match_ignores_pure_ack_sized_router_packets(tmp_path):
+def _flow_table(arr_us, length, deq_us=None, src="10.99.0.2", dst="10.99.0.3"):
+    """Router rows of one flow; deq_us None = dropped here."""
     import pandas as pd
+    deq_us = deq_us or [t + 50 for t in arr_us]
+    return pd.DataFrame({"kind": ["drop" if d is None else "dequeue" for d in deq_us],
+                         "t_enq_ns": [t * 1000 for t in arr_us],
+                         "t_deq_ns": [-1 if d is None else d * 1000 for d in deq_us],
+                         "saddr": src, "daddr": dst, "proto": 17, "len": length})
+
+
+def _match(tables, send, size):
+    return rt.match_path({i: rt.flow_hop(t, "10.99.0.2", "10.99.0.3") for i, t in tables.items()}, send, size)
+
+
+def test_match_path_ignores_pure_ack_sized_router_packets():
+    t = _flow_table([6000, 6005, 6010, 6020], [1442, 90, 1442, 90])
+    idx, rate = _match({"e": t}, [1000, 1010], [1400, 1400])["e"]
+    assert idx.tolist() == [0, 1] and rate == 1.0
+
+
+def _two_hops(lost):
+    """400 + lost + 400 packets; the middle ones are dropped at the first egress. Sizes repeat, as in real flows."""
+    n = 800 + lost
+    send = [10 * k for k in range(n)]
+    size = [900 if k % 7 == 0 else 1400 for k in range(n)]
+    drop = set(range(400, 400 + lost))
+    first = _flow_table([t + 5 for t in send], [x + 42 for x in size], [None if k in drop else send[k] + 9 for k in range(n)])
+    keep = [k for k in range(n) if k not in drop]
+    second = _flow_table([send[k] + 5000 for k in keep], [size[k] + 42 for k in keep])
+    return send, size, keep, first, second
+
+
+def test_match_path_survives_a_loss_burst_longer_than_the_lookahead():
+    send, size, keep, first, second = _two_hops(3 * rt.MATCH_LOOKAHEAD)
+    # matching this egress against the sender log finds a packet of the right size for each one, but the wrong one:
+    # a high match rate alone proves nothing
+    old, _ = rt.match_flow((second["t_enq_ns"] // 1000).tolist(), second["len"].tolist(), send, size)
+    assert old != keep
+    out = _match({"r2": second, "pub": first}, send, size)      # order of the dict does not matter
+    assert out["pub"][1] == 1.0 and out["r2"][1] == 1.0
+    assert out["r2"][0].tolist() == keep
+
+
+def test_match_path_does_not_trust_a_hop_whose_count_differs():
+    send, size, _, first, second = _two_hops(20)
+    third = second.assign(t_enq_ns=second["t_enq_ns"] + 10**6, t_deq_ns=second["t_deq_ns"] + 10**6)
+    hole = second.drop(index=range(100, 110)).reset_index(drop=True)     # tracer lost events
+    out = _match({"pub": first, "r2": hole, "r3": third}, send, size)
+    assert out["pub"][1] == 1.0
+    assert out["r2"][1] == 0.0 and out["r3"][1] == 0.0 and set(out["r3"][0].tolist()) == {-1}
+
+
+def test_match_run_reads_every_session_and_reports_per_egress(tmp_path):
     pub = tmp_path / "publishers" / "pub"
     pub.mkdir(parents=True)
     (pub / "sub-a-pkts.csv").write_text("send_mono_us,pn,size\n1000,1,1400\n1010,2,1400\n")
-    t = pd.DataFrame({"kind": ["dequeue"] * 4, "t_enq_ns": [6_000_000, 6_005_000, 6_010_000, 6_020_000],
-                      "saddr": ["10.99.0.2"] * 4, "daddr": ["10.99.0.3"] * 4, "proto": [17] * 4,
-                      "len": [1442, 90, 1442, 90]})
-    assert rt.sender_match_rate(tmp_path, "pub", "sub-a", t, "10.99.0.2", "10.99.0.3") == 1.0
+    (pub / "sub-a_2-pkts.csv").write_text("send_mono_us,pn,size\n9000,0,1400\n")
+    t = _flow_table([1005, 1015, 9005], [1442] * 3)
+    out = rt.match_run(tmp_path, [("e", t)], {"sub-a": ("pub", "10.99.0.2", "10.99.0.3"),
+                                             "sub-b": ("pub", "10.99.0.2", "10.99.0.4")})
+    assert set(out) == {("e", "sub-a")}
+    assert out["e", "sub-a"]["idx"].tolist() == [0, 1, 2] and out["e", "sub-a"]["rate"] == 1.0
 
 
 def test_packets_written_as_parquet_and_read_identically_to_csv(tmp_path):
@@ -481,3 +568,20 @@ def test_compact_traces_keeps_csv_without_pyarrow_or_on_mismatch(tmp_path, monke
     r = rt.compact_traces(tmp_path)
     assert r["failed"] == 1 and (d / "r1-eth2-packets.csv").exists()
     assert not (d / "r1-eth2-packets.parquet").exists()
+
+
+def test_sender_sessions_join_rejoined_subscriber(tmp_path):
+    """A subscriber that left and joined again has <sid>-pkts.csv and <sid>_2-pkts.csv; both are its packets
+    (pn offset so they stay unique) and the ACK table follows the same offset."""
+    pub = tmp_path
+    (pub / "a4-pkts.csv").write_text("send_mono_us,pn,size\n100,10,1200\n200,11,1200\n")
+    (pub / "a4-pktacks.csv").write_text("ack_mono_us,ranges\n150,10-10\n")
+    (pub / "a4_2-pkts.csv").write_text("send_mono_us,pn,size\n900,0,1200\n950,1,1200\n")
+    (pub / "a4_2-pktacks.csv").write_text("ack_mono_us,ranges\n990,0-1\n")
+    (pub / "a40-pkts.csv").write_text("send_mono_us,pn,size\n1,0,1200\n")      # another subscriber
+    assert rt.sender_sessions(pub, "a4") == ["a4", "a4_2"]
+    s = rt.read_sender_sessions(pub, "a4")
+    assert s["send_mono_us"].tolist() == [100, 200, 900, 950] and s["pn"].tolist() == [10, 11, 12, 13]
+    first = rt.first_ack_sessions(pub, s)
+    assert [int(first[p]) for p in s["pn"]] == [150, -1, 990, 990]
+    assert rt.read_sender_sessions(pub, "b1") is None

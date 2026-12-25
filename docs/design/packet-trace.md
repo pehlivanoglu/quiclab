@@ -2,7 +2,7 @@
 
 Every run records each packet at every traced bottleneck (enqueue, dequeue, drop) and each packet the sender sent. In code and file names this is called "GT-Q logging". The ground truth built from it is in [ground-truth.md](ground-truth.md).
 
-Status: in use; it ran in every K8 run of 2026-12-21 to 12-25. On this branch two improvements are still missing (they are on `grouping-v2`, see [TODO](../TODO.md)): run files kept in memory, so slow disk writes no longer lose trace events, and packet matching that follows a packet hop by hop. Without the second one, sender matching on paths with several routers can pair wrong packets.
+Status: in use; it runs in every K8 run. Since 2026-12-25 run files are kept in memory during a run, so slow disk writes no longer lose trace events, and packets are matched hop by hop.
 
 ## The flag
 

@@ -51,8 +51,18 @@ _HTB_BURST_MIN_KB = 15
 _HTB_BURST_S = 0.00025
 
 
+def _htb_burst_kb(bandwidth_mbps: float) -> int:
+    return max(_HTB_BURST_MIN_KB, -(-int(bandwidth_mbps * 1e6 / 8 * _HTB_BURST_S) // 1024))
+
+
+def htb_burst_bytes(bandwidth_mbps: float) -> int:
+    """The HTB token bucket (bytes) quiclab installs at this rate: packets of up to this many bytes can leave
+    back to back when a busy period starts after idle (router_trace.service_stats leaves them out of check 4b)."""
+    return _htb_burst_kb(bandwidth_mbps) * 1024
+
+
 def _htb_burst(bandwidth_mbps: float) -> str:
-    kb = max(_HTB_BURST_MIN_KB, -(-int(bandwidth_mbps * 1e6 / 8 * _HTB_BURST_S) // 1024))
+    kb = _htb_burst_kb(bandwidth_mbps)
     return f"burst {kb}k" if kb == _HTB_BURST_MIN_KB else f"burst {kb}k cburst {kb}k"
 
 
@@ -66,11 +76,35 @@ _RED_AVPKT = 1200
 _MTU_BYTES = 1500
 
 
-def _red_profile(min_bytes: int | None, max_bytes: int | None, limit_packets: int | None = None) -> str:
-    """RED thresholds; burst follows them (tc-red(8): burst ~ (2 min + max) / (3 avpkt)).
-    The byte limit is 4x max unless a packet limit is given."""
-    lo, hi = min_bytes or _RED_MIN_BYTES, max_bytes or _RED_MAX_BYTES
+def _red_wlog(qmin: int, burst: int, avpkt: int) -> int:
+    """The EWMA weight exponent tc derives from burst (iproute2 tc/tc_red.c, tc_red_eval_ewma); -1 if none."""
+    a = burst + 1 - qmin / avpkt
+    if a < 1.0:
+        return -1
+    w = 0.5
+    for wlog in range(1, 32):
+        if a <= (1 - (1 - w) ** burst) / w:
+            return wlog
+        w /= 2
+    return -1
+
+
+def _red_burst(lo: int, hi: int) -> int:
+    """tc-red(8)'s burst ~ (2 min + max) / (3 avpkt), lowered only where the kernel would refuse it: it requires
+    fls(max) + Wlog < 32 (red_check_params), which the default burst breaks above ~450 Mb/s at 15 / 45 ms
+    thresholds. The largest burst the kernel accepts is used there (a shorter EWMA, same thresholds)."""
     burst = max(1, round((2 * lo + hi) / (3 * _RED_AVPKT)))
+    cap = 31 - max(lo.bit_length(), hi.bit_length())
+    floor = -(-lo // _RED_AVPKT)                    # smallest burst tc accepts (a >= 1)
+    while burst > floor and _red_wlog(lo, burst, _RED_AVPKT) > cap:
+        burst -= 1
+    return burst
+
+
+def _red_profile(min_bytes: int | None, max_bytes: int | None, limit_packets: int | None = None) -> str:
+    """RED thresholds; burst follows them (_red_burst). The byte limit is 4x max unless a packet limit is given."""
+    lo, hi = min_bytes or _RED_MIN_BYTES, max_bytes or _RED_MAX_BYTES
+    burst = _red_burst(lo, hi)
     limit = limit_packets * _MTU_BYTES if limit_packets else 4 * hi
     return f"limit {limit} min {lo} max {hi} avpkt {_RED_AVPKT} burst {burst} probability 0.02"
 
@@ -181,7 +215,7 @@ def _aqm_name(
     return f"{aqm.value}{limit}{mark}"
 
 
-# Per-client flow pinning on multi-queue AQMs (docs/per-flow-queue-counters.md):
+# Per-client flow pinning on multi-queue AQMs (docs/specs/per-flow-queue-counters.md):
 # each subscriber gets a fixed fq_codel / cake flow, so router-metrics can read
 # its own queue from the class dump. Ids 0x301.. stay within fq_codel's 1024
 # flows; tc reads class minors as hex, so they are always rendered with :x.

@@ -42,7 +42,7 @@ from quiclab.config.scenario import (
     load_scenario,
 )
 from quiclab.config.schema import DirectionSpec, TopologyConfig, load_topology
-from quiclab import router_trace
+from quiclab import ram_files, router_trace
 from quiclab.exceptions import OrchestratorError
 from quiclab.orchestrator.routing import (
     addressed_links,
@@ -182,7 +182,9 @@ class MininetBackend:
         run_dir = self._runs_root / run_id
         if run_dir.exists():
             raise OrchestratorError(f"run dir {run_dir} already exists; choose a different --run-id")
+        ram_files.require_memory()
         run_dir.mkdir(parents=True)
+        ram = ram_files.mount(run_dir)   # until to_disk() below, everything in run_dir is in memory
         for sub in ("logs", "clients", "traffic"):
             (run_dir / sub).mkdir()
         shutil.copyfile(topology_path, run_dir / "topology.yaml")
@@ -282,22 +284,31 @@ class MininetBackend:
                 info("***   Running until the scenario ends; Ctrl-C tears down early.\n")
                 runner.finished.wait()
         finally:
-            if runner is not None:
-                runner.stop()
-            processes.extend(clients.items())
-            _stop_processes(processes)
-            if cpu is not None:
-                cpu.stop()
-            _stop_gtq_tracers(gtq_tracers)
-            if events is not None:
-                events.write("teardown", "")
-                events.close()
-            _iperf_results_to_csv(run_dir / "traffic")
-            info("*** Stopping network\n")
             try:
-                net.stop()
-            except Exception as e:  # net.stop() can throw on partial state
-                _log.warning("net.stop() raised during teardown: %s", e)
+                if runner is not None:
+                    runner.stop()
+                processes.extend(clients.items())
+                _stop_processes(processes)
+                if cpu is not None:
+                    cpu.stop()
+                _stop_gtq_tracers(gtq_tracers)
+                if events is not None:
+                    events.write("teardown", "")
+                    events.close()
+                _iperf_results_to_csv(run_dir / "traffic")
+                info("*** Stopping network\n")
+                try:
+                    net.stop()
+                except Exception as e:  # net.stop() can throw on partial state
+                    _log.warning("net.stop() raised during teardown: %s", e)
+            finally:   # whatever failed above, the files must leave the memory
+                try:
+                    copied, why = ram_files.to_disk(ram, run_dir)
+                    info(f"*** run files: {copied / 1e9:.2f} GB copied from memory to disk{'; WARNING: ' + why if why else ''}\n")
+                    if why:
+                        gtq_errors.append(why)
+                finally:
+                    _hand_back_run_dir(run_dir)
             _gtq_health(topology, scenario, record, gtq_on, gtq_tracers, gtq_errors, info)
             _paper_truths(run_dir, info)
             _hand_back_run_dir(run_dir)
@@ -930,8 +941,10 @@ def _start_gtq_tracers(net, topology: TopologyConfig, scenario: Scenario, record
             # kernel-wide (the script filters by the router's netns inode), and a
             # namespace with its own /sys mount (ip netns exec) does not see tracefs.
             with tracer.log.open("ab") as log:
+                # own session: a Ctrl-C / Ctrl-\ on the attached terminal goes to the foreground process group
+                # and killed every tracer mid-run (campaign 2026-12-21 m001, SIGQUIT); stop() signals the pid
                 tracer.process = subprocess.Popen(router_trace.tracer_argv(tracer.raw, netns, list(ifaces)),
-                                                  stdout=log, stderr=subprocess.STDOUT,
+                                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                                                   env={**os.environ, **router_trace.TRACER_ENV})
             if router_trace.wait_ready(tracer):
                 tracer.started_ns = time.monotonic_ns()

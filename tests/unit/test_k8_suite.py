@@ -1,4 +1,4 @@
-"""K8 planner (scripts/k8_suite.py): the planned YAML matches reports/Video SBD matrix v3 runs.csv."""
+"""K8 planner (scripts/k8_suite.py): the planned YAML matches configs/experiment-matrix-runs.csv."""
 from __future__ import annotations
 
 import collections
@@ -76,8 +76,12 @@ def test_plan_matches_design(rid, tmp_path):
             assert cond["forward"].get("jitter_ms", 0) == jit
             if jit:
                 assert cond["forward"]["jitter_distribution"] == "truncnormal" and cond["forward"]["jitter_keep_order"]
-            assert cond["forward"].get("loss_pct", 0) == row.loss_pct
-            assert cond.get("reverse", {}).get("loss_pct", 0) == row.loss_pct
+            # declared lossless (netem present); the loss starts at T0 by link events
+            assert cond["forward"].get("loss_pct", 0) == 0 and cond.get("reverse", {}).get("loss_pct", 0) == 0
+            if row.loss_pct:
+                on = {(e["direction"], e["loss_pct"]) for e in scen["events"] if e["type"] == "link"
+                      and e["from"] == cond["from"] and e["to"] == cond["to"] and e["at_s"] == 0}
+                assert on == {("forward", row.loss_pct), ("reverse", row.loss_pct)}
     assert sorted(one_way) == pytest.approx(sorted(k8.one_way_delays(row.path, row.clients, row.seed)), abs=1e-3)
     assert wins, "no stimulus windows"
     assert all(w["end"] <= 600.0 for w in wins)
@@ -106,6 +110,23 @@ def test_pfifo_depth_levels(tmp_path):
         e = next(e for e in meta["egress"].values() if e["shaped"])
         r, b = e["hop"].split("->")
         assert scen["routers"][r]["egress"][b]["queue_limit_packets"] == max(20, k8.v3.ms_to_pkts(e["C_e_mbps"], depth))
+
+
+@pytest.mark.parametrize("aqm", ["pie", "codel", "mix"])
+def test_pie_and_codel_limit_grows_with_the_link(aqm, tmp_path):
+    seen = set()
+    for row in (r for r in ROWS if r.aqm == aqm and r.block == "main"):
+        _, scen, _, meta, _ = _plan(row, tmp_path)
+        for e in (e for e in meta["egress"].values() if e["shaped"]):
+            r, b = e["hop"].split("->")
+            q = scen["routers"][r]["egress"][b]
+            if q["aqm"] == "pfifo":
+                continue
+            ms = q["queue_limit_packets"] * 12 / e["C_e_mbps"]
+            assert q["queue_limit_packets"] >= 1000 and ms >= 150
+            assert q["queue_limit_packets"] == 1000 or ms < 151
+            seen.add(q["queue_limit_packets"] > 1000)
+    assert True in seen
 
 
 @pytest.mark.parametrize("family", ["surge", "ramp", "tcp", "web", "persist"])

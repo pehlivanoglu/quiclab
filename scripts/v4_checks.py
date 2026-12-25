@@ -120,7 +120,10 @@ def run_checks(rd: Path) -> dict:
             out[name] = fn()
         except Exception as e:  # noqa: BLE001
             out[name] = {"ok": False, "error": repr(e)}
-    (rd / "v4-checks.json").write_text(json.dumps(out, indent=1, default=str))
+    try:
+        (rd / "v4-checks.json").write_text(json.dumps(out, indent=1, default=str))
+    except OSError as e:   # a run whose container died leaves a root-owned folder; the report still needs its row
+        out["write_error"] = repr(e)
     return out
 
 

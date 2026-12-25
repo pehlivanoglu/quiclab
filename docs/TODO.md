@@ -2,23 +2,16 @@
 
 The only to-do list. Delete an item when it is done; git keeps it. Decisions and facts are in [NOTES.md](NOTES.md). "User" means the user starts it or decides it.
 
-## 1. Testbed fixes, before anything is recorded
+## 1. Check the testbed fixes
 
-These exist on branch `grouping-v2` but not here:
+The fixes from `grouping-v2` and the PIE / CoDel queue limit are in the code since 2026-12-25.
 
-- [ ] `a65c648`: lower the RED burst where the kernel refuses it
-- [ ] `8868b8b`: keep run files in memory during a run (slow disk writes paused the sender and lost trace events)
-- [ ] `9618fea`: match packets hop by hop
-- [ ] `1a1cbea`: do not fail a run for known harmless deviations
-- [ ] `15b6b37`: 1 % loss only, and recording faulty runs again. Then update the loss table in the [matrix](design/experiment-matrix.md).
-
-New:
-
-- [ ] PIE and CoDel queue limit: 150 ms of the link's rate, at least 1000 packets. A patch exists for `grouping-v2` and does not apply here.
+- [ ] User: smoke runs. Commands are in the [README](README.md#k8-campaign).
+- [ ] Read the smoke results: health checks, no sending pauses, no lost trace events, new queue limit in place
 
 ## 2. Record the campaign
 
-- [ ] User: smoke runs, then all 250 runs from scratch (about 73 h). Commands are in the [README](README.md#k8-campaign).
+- [ ] User: all 250 runs from scratch (about 73 h). Not yet (user, 2026-12-25).
 - [ ] After the first PIE and CoDel runs: check that the new queue limit is in place.
 
 ## 3. Check the pipeline step by step
@@ -58,6 +51,7 @@ New:
 - [ ] Remove our own detectors and grouping: `shadow/`, `grouping/`, `scripts/shadow_*`, `scripts/sets_*`, `scripts/grouping_*`. First detach `scripts/det_eval.py` and the step after each run, which still import parts of them.
 - [ ] Remove the scripts of old campaigns. `k8_suite.py` builds on `v3_suite.py` and `v4_suite.py`, so those parts must move first.
 - [ ] Correct code comments that name moved or removed pages (`shaping.py`, `router_metrics.py`, `run_k8.sh`, `sbd_baselines.py`, `requirements.txt`, `batch_guard.py`)
+- [ ] Two tests in `baselines/papersim` fail: one needs a deleted run, the other the old shadow detector (`scripts/det_eval.py`)
 
 ## 7. Later
 
