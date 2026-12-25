@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""K8 campaign: the balanced matrix of reports/Video SBD matrix v3.md (user 2026-12-21).
+"""K8 campaign: the balanced matrix of docs/design/experiment-matrix.md (user 2026-12-21).
 
     .venv/bin/python3 scripts/k8_suite.py --plan-only --campaign <scratch dir>          # plan + checks, runs nothing
     .venv/bin/python3 scripts/k8_suite.py --smoke cc --plan-only --campaign <dir>       # a smoke set, planned only
     bash scripts/run_k8.sh smoke cc                                                     # the user starts runs
 
-Run list: reports/Video SBD matrix v3 runs.csv (main 100, fq_codel 10, loss 10, join 5, abr 12; one row per run, every
+Run list: configs/experiment-matrix-runs.csv (main 100, fq_codel 10, loss 10, join 5, abr 12; one row per run, every
 client's rate in Mb/s). Built on suite v3 / v4 (imported, not edited): sizing rule, Builder, background modes, AQM
 settings, stimuli, the runner and its checks. What is new here:
 
@@ -51,7 +51,7 @@ import v4_suite as v4  # noqa: E402
 from v3_suite import GAP_S, TAIL_S, U3, WARMUP_S, wire  # noqa: E402
 
 ROOT = v3.ROOT
-MATRIX_CSV = ROOT / "reports" / "Video SBD matrix v3 runs.csv"
+MATRIX_CSV = ROOT / "configs" / "experiment-matrix-runs.csv"
 RUNS = v3.RUNS
 
 # ---------------------------------------------------------------- constants

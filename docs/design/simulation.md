@@ -1,0 +1,75 @@
+# Simulation
+
+ns-3 simulation of the testbed for many clients (100 to 1000). Written 2026-12-25 from the old spec, notes and patch descriptions (in git: `9c25e4f`, `docs/simulation-spec.md`, `simulation/NOTES.md`, `simulation/patches/README.md`). The variant with real QUIC is in [simulation-quic.md](simulation-quic.md). Status: paused.
+
+Comments in the simulation code that mention `NOTES.md` or `simulation-spec.md` mean this page. The comments are left alone because the build identity is a hash of the sources.
+
+## What it may be used for
+
+| Use | Not for |
+|---|---|
+| grouping with many clients | false-alarm rates |
+| detection precision, recall and median delay (TCP model; for QUIC see its page) | harm at the player |
+| compute cost | the size of keyframe queues |
+| | BBR's own reaction time (2.5 times too late) |
+| | fq_codel, cake, Copa |
+
+## How it works
+
+One simulation run takes a testbed plan (`topology.yaml` + `scenario.yaml`) and writes the same run-folder files, so the analysis tools read it unchanged.
+
+| Part | Where |
+|---|---|
+| plan reader, runner, checks | `simulation/simlab/` (`plan.py`, `run.py`) |
+| network and TCP model | `simulation/ns3/quicsim/` |
+| real QUIC (picoquic) | `simulation/quic/` |
+| build | `simulation/build_ns3.sh`, `simulation/quic/build_quic.sh` |
+| changes to ns-3 | `simulation/patches/*.patch` |
+
+Frame sizes, sender queue, playback and background departures are the testbed's own C++ headers.
+
+## Model
+
+| Item | Value |
+|---|---|
+| Transport | TCP with ns-3's BBRv1 as a stand-in for QUIC |
+| Segment | 1208 B (same IP packet size as the testbed's QUIC packets) |
+| ACKs | every 10 packets or max(10, min(25, RTT / 4)) ms, as mvfst |
+| Initial window, minimum RTO | 10 segments, 200 ms |
+| Socket buffers | 16 MiB; the real queue is in the application |
+| Unshaped links | 10 Gb/s; 100 Gb/s at scale (`--fast-links`), because sources would otherwise drop traffic themselves |
+| CoDel, PIE limit when the plan gives none | 1000 packets, as the Linux default |
+
+Differences from the testbed that can change a result:
+
+- TCP instead of QUIC: head-of-line blocking at the receiver, cumulative ACKs.
+- Receive times are ideal.
+- mvfst and ns-3 mark application-limited sending differently. ns-3's bandwidth estimate follows the video rate more closely (1.5–1.7 × against 5–6 ×).
+- The HTB burst is not modelled. Switches are IP nodes. Delay is added after the queue, not before it.
+- ns-3's PIE and CoDel, not Linux's.
+
+Not supported (`plan.py` refuses): jitter, loss, asymmetric or changing delay, fq_codel, cake, dualpi2, AQM changes, ECN, TCP background, forced paths, several publishers. `baselines/papersim` adds the last two and TCP bursts for the paper baselines.
+
+## Patch to ns-3
+
+`ns3-tcp-app-limited-before-add.patch` is the only change to ns-3, and the paper must mention it. ns-3 checks for application-limited sending after new data is added to the send buffer; Linux checks before. With ns-3's order a frame-by-frame video is never marked as application-limited, so BBR takes the video rate for the path rate. The patch moves the check.
+
+`patches/dropped/ns3-tcp-app-limited-mvfst-drain.patch` tried to copy mvfst's rule. It had no effect and is not applied; the build refuses a tree that contains it.
+
+## Rules for a correct run
+
+- Every random variable has a fixed stream, so a run repeats byte for byte.
+- After a change to the code, repeat at least one run per queue type (pfifo, CoDel, PIE; RED if used) plus a surge, a hierarchy and a large-leaf scenario, and compare byte for byte. Two pfifo runs are not enough: a change in PIE once went unseen that way.
+- `late_arrivals` in `sim/meta.json` must be 0. Anything else is a finding, not something to tune away.
+- `--ports reuse` only for runs without GT-Q and with pfifo or fifo queues.
+- Every run report contains a table of client disconnects.
+
+## Third-party sources
+
+| What | Source | Licence / permission |
+|---|---|---|
+| ns-3.48 | https://www.nsnam.org/releases/ns-allinone-3.48.tar.bz2, sha256 `0dc88d6a4fbee6e8fd1b446e281fd564f394d4ccf8f7ef55d77a604488e25f01` | GPL-2.0-only |
+| `third_party/flowbot-sim/config_generator.py`, sha256 `e5ec964800c3fdca1beda8bd2a0eeab10e6dd7094b3b179a2cc4ba47deb5604a` | https://github.com/PrinceS17/flowbot, commit a7a21fa, `ns3/script/`, unmodified | no licence file; the authors allowed use and changes (user, 2026-11-17) |
+| `third_party/flowbot-sim/inflator.py`, sha256 `28139efa890e1c2b8c3e6aaf37422bc1a11bc9cd7a98d4571b6b192b756032b9` | same | same |
+
+Our changes never go into these copies.
