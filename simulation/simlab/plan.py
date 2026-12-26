@@ -34,17 +34,18 @@ from quiclab import router_trace  # noqa: E402
 from quiclab.config.scenario import load_scenario  # noqa: E402
 from quiclab.config.schema import load_topology  # noqa: E402
 from quiclab.orchestrator import mininet_backend as mb  # noqa: E402  (mininet itself is imported lazily)
+from quiclab.orchestrator import shaping  # noqa: E402
 from quiclab.runtime import all_node_ids, edge_interfaces, node_loopback_ips, traffic_route_ips  # noqa: E402
 
-# Simulation constants (tags as in simulation/NOTES.md).
+# Simulation constants (tags as in docs/design/simulation.md).
 UNSHAPED_BPS = 10_000_000_000      # (FLAG) a direction without bandwidth: veth, effectively unlimited
 NETEM_LIMIT_P = 50_000             # (M) shaping.py _NETEM_LIMIT_PKTS: queue of a direction with netem, no AQM
 HTB_LEAF_LIMIT_P = 1_000           # (FLAG) rate-only direction without AQM: htb's default leaf, txqueuelen 1000
-AQM_DEFAULT_LIMIT_P = 1_000        # (FLAG) Linux default limit of pfifo / codel / pie when the plan gives none
+MIN_PFIFO_P = 10                   # smallest pfifo limit after a rate fall, as experiments/pilot.py packets()
 SEGMENT = 1208                     # (M) TCP payload: 1208 + 52 = 1260 B IP packet, the testbed's 1232 B QUIC packet
 # Delayed-ACK profiles (receiver side, per client):
 #   spec     every 2 segments, at most 25 ms (spec 4 "close to mvfst"; the user found that assumption wrong)
-#   matched  the testbed's mvfst policy (mvfst 4b691f3, qvideo/build/_deps/mvfst-src):
+#   matched  the testbed's mvfst policy (checked at 84930a7, qvideo/build/_deps/mvfst-src):
 #            ACK after 10 ack-eliciting packets (QuicConstants.h:625,627 rxPacketsBeforeAck{Before,After}Init = 10;
 #            QuicStateFunctions.cpp:128-152), else on the ACK timer max(timer tick, min(maxAckDelay, 0.25 x srtt))
 #            rounded up to ms (QuicTransportBaseLite.cpp:3766-3777; kAckTimerFactor 0.25 QuicConstants.h:631;
@@ -176,6 +177,14 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
     for nid in all_node_ids(topo):
         lines.append("node " + kv(name=nid))
 
+    # rate changes of every link direction: (from, to) -> [(time, bit/s)]
+    changes: dict[tuple[str, str], list[tuple[float, int]]] = {}
+    for e in scen.events:
+        if e.type == "link" and e.bandwidth_mbps is not None:
+            hop = (e.from_, e.to) if e.direction == "forward" else (e.to, e.from_)
+            changes.setdefault(hop, []).append((e.at_s, int(e.bandwidth_mbps * 1e6)))
+    limit_at: dict[tuple[tuple[str, str], int], int] = {}   # (hop, bit/s) -> pfifo limit at that rate
+
     # links and every egress queue (shaping.py chain: htb -> netem -> AQM)
     edges = edge_interfaces(topo)
     iface_hop: dict[str, tuple[str, str]] = {}
@@ -203,13 +212,21 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
             limit = queue.queue_limit_packets
             if queue.queue_limit_bdp is not None:
                 limit = mb.bdp_queue_limit(topo, scen, (nid, peer), spec, queue.queue_limit_bdp)
-            limit = limit or AQM_DEFAULT_LIMIT_P
+            if not limit:   # the kernel's default (1000 packets) is 30 ms on a fast link and 17 s on a slow one
+                raise Unsupported(f"{aqm} on {nid}->{peer} without a queue limit")
             extra = {}
+            moves = changes.get((nid, peer), [])
+            if aqm == "pfifo" and moves and spec.bandwidth_mbps is not None:   # the limit stays the same time
+                for _, bps in moves:
+                    limit_at[(nid, peer), bps] = limit if bps == rate(spec) else max(MIN_PFIFO_P, round(limit * bps / rate(spec)))
+                extra["limit_max_p"] = max([limit] + [limit_at[(nid, peer), bps] for _, bps in moves])
+            if aqm == "red" and moves:
+                raise Unsupported(f"rate change on {nid}->{peer} with RED (its thresholds are bytes)")
             if aqm == "red":   # shaping.py _red_profile, bytes (Linux red is byte-based)
                 lo = queue.red_min_bytes or 20_000
                 hi = queue.red_max_bytes or 60_000
-                extra = dict(min_b=lo, max_b=hi, limit_b=(queue.queue_limit_packets * 1500 if queue.queue_limit_packets
-                                                          else 4 * hi), avpkt=1200, max_p=0.02, rate_bps=rate(spec))
+                extra = dict(min_b=lo, max_b=hi, limit_b=limit * 1500, avpkt=1200, max_p=shaping.RED_PROBABILITY,
+                             qw=2.0 ** -shaping._red_wlog(lo, shaping._red_burst(lo, hi), 1200), rate_bps=rate(spec))
             if queue.ecn is not False and aqm in ("codel", "pie", "red"):
                 raise Unsupported(f"ECN on {nid}->{peer} (spec 4: ECN off)")
             lines.append("egress " + kv(node=nid, peer=peer, aqm=aqm, limit_p=limit, **extra))
@@ -301,7 +318,8 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
             if any(getattr(e, k, None) is not None for k in ("delay_ms", "jitter_ms", "loss_pct")):
                 raise Unsupported(f"link event at {e.at_s} changes delay / jitter / loss")
             a, b = (e.from_, e.to) if e.direction == "forward" else (e.to, e.from_)
-            lines.append("linkevent " + kv(t_s=f"{e.at_s:g}", a=a, b=b, rate_bps=int(e.bandwidth_mbps * 1e6)))
+            lines.append("linkevent " + kv(t_s=f"{e.at_s:g}", a=a, b=b, rate_bps=int(e.bandwidth_mbps * 1e6),
+                                           **({"limit_p": limit_at[k]} if (k := ((a, b), int(e.bandwidth_mbps * 1e6))) in limit_at else {})))
             continue
         raise Unsupported(f"scenario event type {e.type} at {e.at_s}")
     return lines
@@ -320,10 +338,14 @@ def planned_event_rows(plan_dir: Path) -> list[dict]:
         detail = {"bg": lambda e: f"bg {e.process} rate_mbps={e.rate_mbps:g} flows={len(e.flow_weights)}",
                   "bursts": lambda e: f"bursts={len(e.bursts)} process={e.process}",
                   "ppbp": lambda e: (f"mean_mbps={e.mean_mbps:g} burst_mbps={e.burst_mbps:g} "
-                                     f"mean_burst_s={e.mean_burst_s:g} hurst={e.hurst:g} seed={e.seed}")}.get(e.type)
+                                     f"mean_burst_s={e.mean_burst_s:g} hurst={e.hurst:g} seed={e.seed}"),
+                  "link": lambda e: f"bandwidth_mbps={e.bandwidth_mbps:g}", "join": lambda e: "", "leave": lambda e: "",
+                  }.get(e.type)
         if detail is None:
             raise Unsupported(f"no events.csv row model for planned event type {e.type}")
-        rows.append(dict(base, event=e.type, at_s=f"{e.at_s:g}", target=e.id, detail=detail(e), label=e.label or ""))
+        target = {"link": lambda e: f"{e.from_}->{e.to}:{e.direction}", "join": lambda e: e.subscriber,
+                  "leave": lambda e: e.subscriber}.get(e.type, lambda e: e.id)(e)
+        rows.append(dict(base, event=e.type, at_s=f"{e.at_s:g}", target=target, detail=detail(e), label=e.label or ""))
     rows.append(dict(base, event="end", at_s=f"{scen.duration_s:g}"))
     rows.append(dict(base, event="teardown"))
     return rows

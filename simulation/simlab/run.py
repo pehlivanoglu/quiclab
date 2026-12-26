@@ -103,9 +103,9 @@ def main(argv: list[str]) -> None:
            + (["--fast-links"] if a.fast_links else []))
     (a.sim_run / "logs").mkdir(exist_ok=True)
     env = {"LD_LIBRARY_PATH": str(LIB_DIR)}
-    if os.environ.get("QUICSIM_GLOBAL_ROUTING"):   # test only (fixed-stream check, NOTES.md)
+    if os.environ.get("QUICSIM_GLOBAL_ROUTING"):   # test only (fixed-stream check, docs/design/simulation.md)
         env["QUICSIM_GLOBAL_ROUTING"] = "1"
-    if os.environ.get("QUICSIM_EXTRA_RVS"):        # test only (fixed-stream check, NOTES.md)
+    if os.environ.get("QUICSIM_EXTRA_RVS"):        # test only (fixed-stream check, docs/design/simulation.md)
         env["QUICSIM_EXTRA_RVS"] = os.environ["QUICSIM_EXTRA_RVS"]
     t0 = time.time()
     with (a.sim_run / "logs" / "quicsim.log").open("w") as log:

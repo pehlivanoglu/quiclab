@@ -48,7 +48,7 @@ struct OwdBin {
 // (E) Records of a transmission (and its 5 ms OWD bin) are released / written once the transmission
 // is older than this and nothing still references it. A packet arriving later than this after its send
 // is not recorded: it is counted (late_arrivals, end-of-run line and sim/meta.json) and reported as a
-// finding (user 2026-11-19: expected 0, never tuned away). NOTES.md constant E-horizon.
+// finding (user 2026-11-19: expected 0, never tuned away). docs/design/simulation.md constant E-horizon.
 constexpr int64_t kRecordHorizonNs = int64_t(10) * 1000 * 1000 * 1000;
 
 inline uint64_t& lateArrivals() {

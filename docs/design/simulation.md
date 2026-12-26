@@ -1,8 +1,6 @@
 # Simulation
 
-ns-3 simulation of the testbed for many clients (100 to 1000). Written 2026-12-25 from the old spec, notes and patch descriptions (in git: `9c25e4f`, `docs/simulation-spec.md`, `simulation/NOTES.md`, `simulation/patches/README.md`). The variant with real QUIC is in [simulation-quic.md](simulation-quic.md). Status: paused.
-
-Comments in the simulation code that mention `NOTES.md` or `simulation-spec.md` mean this page. The comments are left alone because the build identity is a hash of the sources.
+ns-3 simulation of the testbed for many clients (100 to 1000). Written 2026-12-25 from the old spec, notes and patch descriptions (in git: `9c25e4f`, `docs/simulation-spec.md`, `simulation/NOTES.md`, `simulation/patches/README.md`). The variant with real QUIC is in [simulation-quic.md](simulation-quic.md). **The new campaign uses the real QUIC variant.** The TCP model described below still has the old sender (send queue with GOP drops) and is not equal to the testbed any more.
 
 ## What it may be used for
 
@@ -27,7 +25,7 @@ One simulation run takes a testbed plan (`topology.yaml` + `scenario.yaml`) and 
 | build | `simulation/build_ns3.sh`, `simulation/quic/build_quic.sh` |
 | changes to ns-3 | `simulation/patches/*.patch` |
 
-Frame sizes, sender queue, playback and background departures are the testbed's own C++ headers.
+Frame sizes, playback, the rule for missing frames (`qvideo/src/Missing.h`) and background departures are the testbed's own C++ headers.
 
 ## Model
 
@@ -39,7 +37,9 @@ Frame sizes, sender queue, playback and background departures are the testbed's 
 | Initial window, minimum RTO | 10 segments, 200 ms |
 | Socket buffers | 16 MiB; the real queue is in the application |
 | Unshaped links | 10 Gb/s; 100 Gb/s at scale (`--fast-links`), because sources would otherwise drop traffic themselves |
-| CoDel, PIE limit when the plan gives none | 1000 packets, as the Linux default |
+| Queue limits | from the scenario; a shaped queue without a limit is refused |
+| pfifo when the link rate changes | the limit changes with it, so the queue stays the same time (at least 10 packets) |
+| RED | thresholds and limit from the scenario; drop probability from `quiclab/orchestrator/shaping.py`; the averaging weight that `tc` derives from the burst; drops spread as in Linux (ns-3's `Wait` off, otherwise it drops a third as often). A rate change is refused |
 
 Differences from the testbed that can change a result:
 

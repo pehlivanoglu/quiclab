@@ -16,6 +16,34 @@ namespace quicsim {
 
 constexpr uint32_t kEthHeader = 14;  // the router's skb->len includes Ethernet
 
+// A pfifo whose limit can change during the run, as `tc qdisc change ... pfifo limit N`: packets already in the queue
+// stay, new ones are dropped while the queue holds `Limit` packets or more. ns-3's own FifoQueueDisc stops the program
+// when its limit falls below the packets in it. MaxSize must be the largest limit of the run.
+class ResizablePfifo : public ns3::FifoQueueDisc {
+ public:
+  static ns3::TypeId GetTypeId() {
+    static ns3::TypeId tid = ns3::TypeId("quicsim::ResizablePfifo")
+                                 .SetParent<ns3::FifoQueueDisc>()
+                                 .AddConstructor<ResizablePfifo>()
+                                 .AddAttribute("Limit", "The limit now, in packets", ns3::UintegerValue(1000),
+                                               ns3::MakeUintegerAccessor(&ResizablePfifo::limit_),
+                                               ns3::MakeUintegerChecker<uint32_t>(1));
+    return tid;
+  }
+  void SetLimit(uint32_t packets) { limit_ = packets; }
+  uint32_t GetLimit() const { return limit_; }
+
+ private:
+  bool DoEnqueue(ns3::Ptr<ns3::QueueDiscItem> item) override {
+    if (GetNPackets() >= limit_) {
+      DropBeforeEnqueue(item, LIMIT_EXCEEDED_DROP);
+      return false;
+    }
+    return GetInternalQueue(0)->Enqueue(item);
+  }
+  uint32_t limit_{1000};
+};
+
 // Logical 5-tuple of a tagged packet, as the testbed's tracer would print it.
 struct TupleMap {
   struct Video { std::string pub, sub; uint16_t subPort; };
@@ -54,9 +82,9 @@ class EgressMonitor {
                  "queue_memory_percent,l_head_delay_us,c_head_delay_us,separate_queue_packets,"
                  "separate_queue_backlog_bytes,counter_reset");
       flows_.open(base + "-flows.csv", "timestamp_mono_ns,class,flow,qlen_packets,backlog_bytes,drops");
-      queue_.open(base + "-queue.csv", "timestamp_mono_ns,queue_packets,queue_backlog_bytes,drops");
+      if (c_.queueIntervalMs) queue_.open(base + "-queue.csv", "timestamp_mono_ns,queue_packets,queue_backlog_bytes,drops");
       Simulator::ScheduleNow(&EgressMonitor::SampleMain, this);
-      Simulator::ScheduleNow(&EgressMonitor::SampleQueue, this);
+      if (c_.queueIntervalMs) Simulator::ScheduleNow(&EgressMonitor::SampleQueue, this);   // 0: off
     }
     if (c_.trace) {
       trace_.open(c_.runDir + "/router-trace/" + c_.iface + "-packets.csv",
@@ -101,7 +129,7 @@ class EgressMonitor {
   // A packet the AQM takes out of its queue and then drops (CoDel: DropAfterDequeue) fires the queue
   // disc's "Dequeue" trace first (ns-3 queue-disc.cc PacketDequeued, then DropAfterDequeue). It is a
   // drop only, as the testbed's tracer records it: the dequeue record is held until the next callback
-  // or sample and cancelled when the same item is dropped right after (fix 2026-11-19, NOTES.md).
+  // or sample and cancelled when the same item is dropped right after (fix 2026-11-19, docs/design/simulation.md).
   void flushPending() {
     if (!pending_) return;
     transmitted_ += pendLen_;
@@ -196,6 +224,7 @@ class EgressMonitor {
     using namespace ns3;
     flushPending();
     const int64_t now = simClock().monoNs(Simulator::Now());
+    if (auto q = DynamicCast<ResizablePfifo>(qd_)) c_.limitPackets = q->GetLimit();
     const uint32_t pk = qd_->GetNPackets();
     const uint64_t backlog = qd_->GetNBytes() + uint64_t(pk) * kEthHeader;
     const double pct = c_.limitPackets ? 100.0 * pk / c_.limitPackets : 0;

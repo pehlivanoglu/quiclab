@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the separate real-QUIC copy (picoquic-ns3 on ns-3.48; README.md). Touches only simulation/quic/: the stage C
+# Build the separate real-QUIC copy (picoquic-ns3 on ns-3.48; docs/design/simulation-quic.md). Touches only simulation/quic/: the stage C
 # tree (simulation/third_party/ns-3.48), its patches, simlab and their binaries are never read for writing.
 # Launch through the batch guard, from quiclab/:
 #
@@ -22,7 +22,7 @@ if (( free_gb < 30 )); then
   exit 1
 fi
 
-# Pins (README.md); the build refuses other commits.
+# Pins (docs/design/simulation-quic.md); the build refuses other commits.
 [[ "$(git -C "$PQ" rev-parse HEAD)" == 77fa50201a2897a1aa90f9d0ff43e8d2fd39d182 ]] || { echo "picoquic not at pin" >&2; exit 1; }
 [[ "$(git -C "$HERE/third_party/picoquic-ns3" rev-parse HEAD)" == 5811c5b4e952439eec22584ee85ae3e477f63f8b ]] \
   || { echo "picoquic-ns3 not at pin" >&2; exit 1; }

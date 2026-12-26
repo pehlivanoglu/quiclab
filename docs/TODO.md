@@ -32,12 +32,12 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 - [ ] For the paper, on the final campaign: repeat the robustness table and the random-loss result (NOTES, "Insights for the paper")
 - [ ] New scenarios: leave every client enough calm time (more than 10 % of the run), otherwise its normal latency is measured too high and episodes are missed. Check `ambiguous_s` and `clear_s` in `truth/congestion-clients.csv` of the pilot runs. Too little: lower the loss or the bitrate
 - [ ] Hayes scenarios (`evaluation/baselines/hayes-2020/scenarios.py`): change them a little so that they have enough calm time too. In an old smoke run the clients were congested 86-93 % of the time. List every difference from the paper in [baselines](design/baselines.md)
+- [ ] New scenarios, settings approved by the user on 2026-12-26 but not in the code yet ([scenarios](design/scenarios.md)): keyframe 5 x a normal frame (now 4); RED 30 / 100 ms with a limit of 200 ms (now 15 / 45 ms, 150 ms; the drop probability 0.1 is in the code); ladder 0.8 / 2 / 5 Mb/s, 10 Mb/s on some large screens
+- [ ] Testbed: when a link rate changes, change the limit of its pfifo at the same moment so that it stays 150 ms (the simulator does it since 2026-12-26; needed by S8, S10 and N2)
 - [ ] Scenarios for the new campaign, starting from K8 (`experiments/k8/`), as a suite of `experiments/run.py`. Remove K8 when the new campaign works. Worth taking over: a bad recording (`quiclab/recording.py`) is moved out and recorded once more, and three bad ones in a row stop the campaign.
 
 ## 2. Before the first campaign
 
-- [ ] The campaign evaluation and the result viewer (`evaluation/campaign.py`, `evaluation/viewer/`) read testbed runs only. Make them read simulation runs (`.sim-runs/`) as part of the simulation step (user, 2026-12-26)
-- [ ] The simulation (`simulation/`) still has the old sender queue in front of QUIC. **Must be done, as the last step of the pipeline check (user, 2026-12-25).** Change it like the testbed (a frame waits at most 500 ms to leave, then it is cancelled), also pfifo 150 ms and the 20-50 ms background RTT, before the next simulation runs (the change makes new build ids)
 - [ ] Congestion truth, BBRv2: short episodes without congestion in the network. The sender cuts its window to about half (probably ProbeRTT), and a keyframe then waits in the sender; no loss, smoothed RTT below 1.2 x minimum. 14 of 43 episodes in the K8 `e-tcp` check run, 18 of 66 in `e-mix`, 9 of 75 in `e-hjoin`, 0 of 20 with CUBIC. The sender rule in section 1 is meant to solve this; check these counts again after it
 - [ ] FlowBot scenario capacity-60Mbps in the testbed: every bottleneck is overloaded from start to end, 25-26 of 37 clients have no normal latency (two runs), so the congestion truth cannot label them. Same problem as Hayes (section 1)
 - [ ] Read them: health checks, no sending pauses, no lost trace events, new queue limit in place
@@ -68,16 +68,33 @@ The rule stays as it is (`design/ground-truth.md`, section 6). It is a good esti
 - [ ] Run the baselines on the new recordings
 - [ ] User runs the Hayes and FlowBot scenarios again: their sender limit went from 1 s to 500 ms
 
-## 4. Code
+## 4. Simulation
 
-- [ ] Comments in the simulator sources (`simulation/ns3/quicsim`, `quicsimq`, `simlab/plan.py`) name removed pages. Correct them with the next rebuild, because the build identity is a hash of the sources
+The plan is in [scenarios](design/scenarios.md), section 6. The order below is the order of work. Start it when the user has approved the plan; no simulation runs before step 6.
+
+**Make the simulator equal to the testbed** (changes the build identity, so do them in one rebuild)
+
+- [x] 1. Sender: one QUIC stream per frame and the testbed's 500 ms rule; record files with the testbed's columns (2026-12-26)
+- [x] 2. Queues: every shaped queue needs a limit in the scenario; RED with the testbed's probability (0.1, one constant for both), averaging weight and drop spacing. Keyframe size, queue limits and background RTT come from the scenario files (step 6)
+- [x] 3. The limit of a pfifo follows the link rate, so it stays 150 ms (at least 10 packets)
+- [ ] 4. Bitrate adaptation with the same rule as the testbed. **Waits for the user's adaptation in the testbed.** Until then nothing here can be a final result
+- [x] 5. Comments that named removed pages; byte-for-byte check of one run per queue type, a rate fall, two levels and a large group (`tests/unit/test_sim_run.py`)
+
+**Plans and evaluation**
+
+- [ ] 6. Generator for SIM1 to SIM6 as a suite of `experiments/run.py`, with a test of the group sizes, the capacities and the rule of one congested link per client
+- [ ] 7. The campaign evaluation and the viewer (`evaluation/campaign.py`, `evaluation/viewer/`) read simulation runs from `.sim-runs/` (user, 2026-12-26). Add the results by group size and B-cubed
+- [ ] 8. Memory of the truth and the cause rule with 1000 clients. An older tool that loaded the whole router trace needed about 30 GB at that size (estimate). Read it in parts if needed
+
+**Runs** (the user starts them)
+
+- [ ] 9. Timing run: SIM3 once, then SIM4 once. Check time, memory and disk
+- [ ] 10. Bridge: SIM1 against N4 in the testbed. Tolerance fixed beforehand. Look at BBRv3's phases: on a calm network picoquic is in probe_bw for 98 % of the ACKs, mvfst in startup for 98 %
+- [ ] 11. The rest. 10,000 clients last, and only if still wanted
 
 ## 5. Later
 
 - [ ] ABR in sender and client
-- [ ] Simulation: one QUIC stream per frame, like the testbed since 2026-12-25 (the simulator still sends one per GOP)
-- [ ] Simulation: the simulator stays, its old batch planners and scoring were removed. It needs new plans from the new scenarios; 10,000 clients last
-- [ ] Next rebuild of the QUIC simulation: correct the comment in `video_quic.h` about the 10th timeout
 - [ ] ECN and L4S
 - [ ] Fixed client player for QoE
 - [ ] Live detector on the server (today everything is replayed offline)

@@ -5,8 +5,8 @@
 //
 //   build/scratch/quicsimq/ns3.48-quicsimq-optimized --plan=<run>/sim/plan.txt --out=<run> [--cc=bbr] [--qack=picoquic|plan]
 //
-// Spec: quiclab/docs/simulation-spec.md section 4. Every model choice that differs
-// from the testbed is marked FLAG here and listed in simulation/NOTES.md.
+// Spec: docs/design/simulation.md. Every model choice that differs
+// from the testbed is marked FLAG here and listed in docs/design/simulation.md.
 
 #include <cstdlib>
 #include <filesystem>
@@ -43,6 +43,7 @@ uint64_t nextSeq() {
   return ++seq;
 }
 
+NS_OBJECT_ENSURE_REGISTERED(ResizablePfifo);
 NS_OBJECT_ENSURE_REGISTERED(FlowTag);
 TypeId FlowTag::GetTypeId() {
   static TypeId tid = TypeId("quicsim::FlowTag").SetParent<Tag>().AddConstructor<FlowTag>();
@@ -65,7 +66,10 @@ struct Net {
 std::string queueDiscType(const Record& e, TrafficControlHelper& tch) {
   const std::string aqm = e.str("aqm");
   const std::string limit = e.str("limit_p") + "p";
-  if (aqm == "pfifo" || aqm == "fifo") {
+  if (e.has("limit_max_p")) {   // a pfifo whose limit follows the link rate (linkevent limit_p)
+    tch.SetRootQueueDisc("quicsim::ResizablePfifo", "MaxSize", StringValue(e.str("limit_max_p") + "p"), "Limit",
+                         UintegerValue(uint32_t(e.i64("limit_p"))));
+  } else if (aqm == "pfifo" || aqm == "fifo") {
     tch.SetRootQueueDisc("ns3::FifoQueueDisc", "MaxSize", StringValue(limit));
   } else if (aqm == "codel") {
     tch.SetRootQueueDisc("ns3::CoDelQueueDisc", "MaxSize", StringValue(limit), "Target",
@@ -76,11 +80,14 @@ std::string queueDiscType(const Record& e, TrafficControlHelper& tch) {
                          TimeValue(Time(e.str("target", "15ms"))), "Tupdate",
                          TimeValue(Time(e.str("tupdate", "15ms"))), "UseEcn", BooleanValue(false));
   } else if (aqm == "red") {
-    // Byte mode, as Linux red; thresholds and limit from the plan (time -> bytes there).
+    // Byte mode, as Linux red; thresholds and limit from the plan (time -> bytes there). qw: the weight tc derives
+    // from the burst. Wait off: Linux spreads the drops evenly over 1 / p packets (red.h, qcount and qR); ns-3's
+    // default waits 1 / p packets first and drops a third as often.
     tch.SetRootQueueDisc("ns3::RedQueueDisc", "MaxSize", StringValue(e.str("limit_b") + "B"), "MinTh",
                          DoubleValue(e.num("min_b")), "MaxTh", DoubleValue(e.num("max_b")), "MeanPktSize",
                          UintegerValue(uint32_t(e.num("avpkt", 1200))), "LInterm",
-                         DoubleValue(1.0 / e.num("max_p", 0.02)), "Gentle", BooleanValue(false), "UseEcn",
+                         DoubleValue(1.0 / e.num("max_p")), "QW", DoubleValue(e.num("qw")), "Wait",
+                         BooleanValue(false), "Gentle", BooleanValue(false), "UseEcn",
                          BooleanValue(false), "LinkBandwidth", DataRateValue(DataRate(uint64_t(e.num("rate_bps")))));
   } else {
     throw std::runtime_error("queue not supported in the simulation: " + aqm + " (plan line " +
@@ -140,7 +147,7 @@ int main(int argc, char* argv[]) {
   // Routing: nix-vector (on-demand shortest path per destination, cached per node) instead of global
   // routing, whose all-pairs tables and linear lookups grow with the square of the node count (item 5:
   // 10,000 clients). Same paths on the tree topologies used here (BFS by hop count; global routing's
-  // metric is 1 per link); checked byte for byte on stage B2 runs (NOTES.md).
+  // metric is 1 per link); checked byte for byte on stage B2 runs (docs/design/simulation.md).
   // QUICSIM_GLOBAL_ROUTING=1: global routing instead (test only: it creates random-variable objects of its own;
   // used to show that the fixed streams make PIE independent of them, 2026-11-19).
   const bool globalRouting = std::getenv("QUICSIM_GLOBAL_ROUTING") != nullptr;
@@ -329,7 +336,14 @@ int main(int argc, char* argv[]) {
   for (const Record* e : ofType("linkevent")) {
     auto d = DynamicCast<PointToPointNetDevice>(net.dev.at({e->str("a"), e->str("b")}));
     const DataRate r(uint64_t(e->num("rate_bps")));
-    Simulator::Schedule(clk.epoch + Seconds(e->num("t_s")), [d, r]() { d->SetDataRate(r); });
+    Ptr<ResizablePfifo> q;   // the queue whose limit changes with the rate
+    if (e->has("limit_p")) q = DynamicCast<ResizablePfifo>(net.qd.at({e->str("a"), e->str("b")}));
+    const uint32_t limit = uint32_t(e->i64("limit_p", 0));
+    if (e->has("limit_p") && !q) throw std::runtime_error("linkevent limit_p needs a pfifo with limit_max_p");
+    Simulator::Schedule(clk.epoch + Seconds(e->num("t_s")), [d, r, q, limit]() {
+      d->SetDataRate(r);
+      if (q) q->SetLimit(limit);
+    });
   }
 
   if (globalRouting) Ipv4GlobalRoutingHelper::PopulateRoutingTables();

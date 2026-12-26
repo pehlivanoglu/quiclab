@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """One simulation run with the real-QUIC transport: simlab/run.py, unchanged and imported read-only, pointed at the
-quicsimq binary of the separate ns-3 copy (README.md). Same plan (plan.py), same checks, same meta.json, plus a
+quicsimq binary of the separate ns-3 copy (docs/design/simulation-quic.md). Same plan (plan.py), same checks, same meta.json, plus a
 "transport" block.
 
     nice -n 19 .venv/bin/python3 simulation/quic/qrun.py <testbed run> <sim run> --seed N [run.py options]
-        [--cc bbr] [--qack picoquic|fixed|matched]
+        [--cc NAME] [--qack picoquic|fixed|matched]
+
+--cc: picoquic's controller. Default: the one that matches the plan's cc_algo (CC); a plan with another one is refused.
 
 --qack matched (default since 2026-11-20; user decision: the only QUIC mode run for the qualification, the scaling
 runs and a QUIC stage C): the recorded ACK patch with the testbed-matched policy, see below.
@@ -31,6 +33,18 @@ R.LIB_DIR = NS3 / "build" / "lib"
 PINS = {"picoquic": HERE / "third_party" / "picoquic", "picoquic-ns3": HERE / "third_party" / "picoquic-ns3"}
 
 
+# testbed controller -> picoquic's: its "bbr" is a BBRv3, its "bbr1" a BBRv1. It has no BBRv2; Copa is not matched.
+CC = {"bbr3": "bbr", "bbr": "bbr1", "cubic": "cubic", "newreno": "newreno"}
+
+
+def plan_cc(plan: Path) -> str:
+    topo = R.load_topology(plan / "topology.yaml")
+    names = {p.cc_algo for p in topo.publishers.values()}
+    if len(names) != 1 or not names <= CC.keys():
+        sys.exit(f"congestion control {sorted(names)} of the plan: the simulator has one per run, of {sorted(CC)}")
+    return CC[names.pop()]
+
+
 def build_id() -> dict:
     src = hashlib.sha256()
     files = sorted((HERE / "quicsimq").glob("*.cc")) + sorted((HERE / "quicsimq").glob("*.h")) \
@@ -53,7 +67,8 @@ def main(argv: list[str]) -> None:
             del argv[i:i + 2]
             return v
         return default
-    cc, qack = opt("--cc", "bbr"), opt("--qack", "matched")   # default matched: the only mode run (user 2026-11-20)
+    cc, qack = opt("--cc", ""), opt("--qack", "matched")   # default matched: the only mode run (user 2026-11-20)
+    cc = cc or plan_cc(Path([x for x in argv if not x.startswith("--")][0]))
     if qack not in ("picoquic", "fixed", "matched"):
         sys.exit("--qack must be picoquic, fixed or matched")
     if qack != "picoquic":   # the fixed policy takes the plan's per-client delayed-ACK values

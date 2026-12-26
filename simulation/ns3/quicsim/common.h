@@ -19,7 +19,7 @@
 
 namespace quicsim {
 
-// Fixed ns-3 random stream numbers (NOTES.md "Randomness", user 2026-11-19): every random variable that stays in
+// Fixed ns-3 random stream numbers (docs/design/simulation.md "Randomness", user 2026-11-19): every random variable that stays in
 // the simulation gets one, so no draw depends on ns-3's automatic numbering (which counts every random variable
 // created before it). BBR of video flow i: sender kStreamBbr + i, receiver kStreamBbrRx + i; queue disc of egress k
 // (PIE, RED): kStreamQueue + k; the internet stacks (ARP, IPv6 / ICMPv6, global routing when used):
@@ -85,7 +85,7 @@ class FlowTag : public ns3::Tag {
 
 // CSV output through one shared, bounded buffer pool (item 5: memory independent of the number of
 // files / clients). Each file appends to its own string; when all buffered bytes together exceed
-// OutputPool::capBytes (E: engineering constant, NOTES.md), every buffer is written to its file and
+// OutputPool::capBytes (E: engineering constant, docs/design/simulation.md), every buffer is written to its file and
 // released. Formatting is std::ostream's, as before, so the bytes written are unchanged.
 class CsvBuf;
 

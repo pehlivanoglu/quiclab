@@ -46,7 +46,7 @@ class VideoSender : public ns3::Application {
     using namespace ns3;
     sock_ = DynamicCast<TcpSocketBase>(Socket::CreateSocket(GetNode(), TcpSocketFactory::GetTypeId()));
     obs_ = CreateObject<TcpBbrObs>();
-    obs_->SetStream(uint32_t(kStreamBbr + f_->index));   // fixed stream (NOTES.md: randomness)
+    obs_->SetStream(uint32_t(kStreamBbr + f_->index));   // fixed stream (docs/design/simulation.md: randomness)
     obs_->hook = [this](Ptr<TcpSocketState> tcb, const TcpRateOps::TcpRateSample& rs, TcpBbrObs*) {
       tcb_ = tcb;
       // CongControl runs inside ACK processing; record once it has finished.

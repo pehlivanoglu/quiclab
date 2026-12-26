@@ -8,8 +8,27 @@ Task of 2026-11-19 (user). A second video transport for the ns-3 simulation: rea
 picoquic-ns3 module) instead of the TCP BBR stand-in. Everything else is the same: plan, topology, queues, stimuli,
 router trace, GT-Q, records and scoring.
 
-**FLAG, to be stated in every report: picoquic's BBR is not mvfst's BBR.** The testbed sends with mvfst (`--cc bbr`).
-Here the controller is picoquic's `bbr`, its BBRv3-like code (user decision 2026-11-19).
+**FLAG, to be stated in every report: picoquic's BBR is not mvfst's BBR.** `qrun.py` takes the controller from the plan:
+`bbr3` runs picoquic's `bbr` (its BBRv3), `bbr` its `bbr1`, `cubic` its CUBIC. The user chose BBRv3 for the new campaign
+(2026-12-26), so the `bbr1` rows in the table below are about the old runs.
+
+## Frames (2026-12-26, as in the testbed)
+
+Every frame goes to QUIC when it is produced, on its own stream. After 500 ms:
+
+- no byte sent: the stream is reset;
+- partly sent: the frame is finished;
+- every byte sent once: nothing is sent again, and the stream is reset when a byte is lost.
+
+The reset code is the frame number, and the client treats it as the testbed's client does (`qvideo/src/Missing.h`).
+Two small differences from mvfst remain, both in picoquic, which cannot switch off resending for one stream:
+
+- a retransmission timeout may repeat one packet of such a frame;
+- after a reset, picoquic still repeats a lost packet that holds the start of the frame. In the 30 s test runs with CoDel,
+  PIE and RED that was 6 to 12 packets per client.
+
+The record files have the testbed's columns. The controller is written with the testbed's name (`bbr3`).
+`tests/unit/test_sim_run.py` checks all of this.
 
 ## Isolation
 
@@ -103,7 +122,7 @@ All are settings through picoquic's public API, except the ACK patch.
 | cookie mode (`picoquic_set_cookie_mode`) | 0 | 0 (set explicitly) | No forced token check and no tokens issued |
 | source-port blocklist (`picoquic_disable_port_blocking`) | on (reflection ports: 53, 1399, 1692, 1900, 2021, 2022, 3774, 5353, 9000, 11211, 20800, 27005, 27015) | off | Our client ports (40000 + i) are not on the list. It is off so that no future port layout can hit it |
 | packet size: initial path MTU (`PICOQUIC_INITIAL_MTU_IPV4`, patch `picoquic-initial-mtu.patch`) and `picoquic_set_mtu_max` | start 1252 B UDP payload (hard-coded); mtu_max unset, path MTU discovery up to 1440 | start 1232 B; mtu_max 1260 (IP size: picoquic subtracts 28 B, so max_udp_payload_size 1232 and no probe above it) | The testbed's QUIC packet size (1232 B UDP payload, 1260 B of IP), as in the TCP stand-in. The first smoke (2026-11-20) found every data packet 20 B larger (1280 B of IP): picoquic starts at 1252 and never goes below its start, and mtu_max is an IP size, not a payload size |
-| initial_max_data / max_stream_data_uni / max_streams_uni | picoquic defaults | 4 GiB / 1 GiB / 2^20 | The receiver never limits the sender. One unidirectional stream per GOP for the whole run. FLAG: mvfst's defaults are not copied |
+| initial_max_data / max_stream_data_uni / max_streams_uni | picoquic defaults | 4 GiB / 1 GiB / 2^20 | The receiver never limits the sender. One unidirectional stream per frame for the whole run. FLAG: mvfst's defaults are not copied |
 | close conditions (unchanged picoquic; listed for the disconnect report, user 2026-11-20) | - | - | Idle timeout 30 s on both ends, the testbed's value and picoquic's default, so no deviation (it was 3600 s until 2026-11-20). (1) idle timer: max(30 s, 3 x current RTO) after the last received packet (`sender.c:3353`); (2) CORRECTED 2026-11-21: more than 9 retransmission timeouts in a row with no ACK do **not** close the connection at this picoquic commit: the path's first tuple is marked failed and path demotion requested (`picoquic_fail_path_first_tuple`, `loss_recovery.c:297-307, 466-487`), the "disconnect" branch (`loss_recovery.c:490-511`) only logs and stops the retransmit loop; the close that remains is the idle timer (1). Seen in the QUIC 300-client run: sub-221 reached 11 in a row and recovered; the backed-off timer is capped at idle timeout / 16 = 1.875 s (`timing.c:59-62`); (3) handshake not done within 30 s; (4) a stateless reset from the peer. No reconnect: the server's sender stops for good (`QuicFlowSender::onClosed`), the client logs the close (`quicsim close:` lines in `logs/quicsim.log`), as the testbed client stops for good (`qvideo/src/Client.cpp:156-157`). Timeout chains of 5 or more are logged (`quicsim rto_chain:`) for the near-miss count |
 | receiver ACK policy | adaptive (`frames.c:2915-3010`) | **recorded patch `picoquic-fixed-ack-policy.patch`, set to the testbed's mvfst policy (`--qack matched`, the only mode run, user 2026-11-20): ACK after 10 packets, otherwise a per-client timer max(10 ms, ceil(min(25 ms, base RTT / 4)))**, the plan's values, identical to the TCP stand-in's. FLAG: the timer is fixed from the base RTT; mvfst uses its live srtt | The testbed's ACK behaviour is a detector input (Q6 b). Paper: "picoquic with the ACK policy matched to the testbed", not "unmodified picoquic". (`picoquic` = unchanged policy and `fixed` = 2 packets / 25 ms exist in `qrun.py` but are not run) |
 | ack-frequency extension | negotiated | off (client min_ack_delay 0; with the matched policy) | So that the sender cannot override the matched policy |
@@ -189,4 +208,4 @@ Crypto: picoquic offers AES-128/256-GCM, ChaCha20-Poly1305 and AEGIS (not built)
 
 ## Status
 
-The set-up was accepted and used for the scale runs of November 2026. Those runs and reports are deleted. The simulation is paused; open work is in [TODO](../TODO.md).
+The set-up was accepted and used for the scale runs of November 2026. Those runs and reports are deleted. Open work is in [TODO](../TODO.md).

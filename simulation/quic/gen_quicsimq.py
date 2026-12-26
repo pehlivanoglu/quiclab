@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""quicsimq/quicsimq.cc = simulation/ns3/quicsim/quicsim.cc with the transport sections replaced (README.md).
+"""quicsimq/quicsimq.cc = simulation/ns3/quicsim/quicsim.cc with the transport sections replaced (docs/design/simulation-quic.md).
 
     python3 simulation/quic/gen_quicsimq.py          # write quicsimq/quicsimq.cc
     python3 simulation/quic/gen_quicsimq.py --check  # exit 1 if quicsimq.cc differs from what quicsim.cc now gives
@@ -42,7 +42,7 @@ def generate() -> str:
     rep('  cmd.AddValue("out", "run folder to write", out);\n',
         '  cmd.AddValue("out", "run folder to write", out);\n' + piece("args.new"))
     rep("  RngSeedManager::SetRun(1);\n", "  RngSeedManager::SetRun(1);\n" + piece("seed.new"))
-    cut('  // ── TCP (spec 4 "Transport"; constants tagged in NOTES.md)', "  // ── nodes and links", piece("tcp.new"))
+    cut('  // ── TCP (spec 4 "Transport"; constants tagged in docs/design/simulation.md)', "  // ── nodes and links", piece("tcp.new"))
     cut("  std::vector<std::unique_ptr<VideoFlow>> flows;", "  // ── background and stimuli", piece("video.new"))
     rep('std::cout << "quicsim done: simulated "',
         'std::cout << "quicsim done: transport quic " << qc.cc << " ack " << qc.ack << ", simulated "')
