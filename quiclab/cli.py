@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -14,7 +15,7 @@ from quiclab.config.schema import load_topology
 from quiclab.designer import DesignerHTTPServer, make_designer_server
 from quiclab.exceptions import QuiclabError
 from quiclab.router_trace import GTQ_ENV
-from quiclab.runtime import default_run_id, default_runs_dir, validate_run_id
+from quiclab.runtime import CODE_ENV, code_version, default_run_id, default_runs_dir, validate_run_id
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _IMAGE = "quiclab:latest"
@@ -175,7 +176,7 @@ def _run_container(config: Path, scenario: Path, runs_dir: Path, run_id: str, in
     argv = [
         "docker", "run", "--rm", "-i", *(["-t"] if sys.stdin.isatty() else []),
         "--privileged", "--name", f"quiclab-{run_id}",
-        "-e", f"{_IN_CONTAINER_ENV}=1",
+        "-e", f"{_IN_CONTAINER_ENV}=1", "-e", f"{CODE_ENV}={json.dumps(code_version(), indent=1)}",
         "-e", f"QUICLAB_HOST_UID={os.getuid()}", "-e", f"QUICLAB_HOST_GID={os.getgid()}",
         "-v", "/lib/modules:/lib/modules:ro",
         "-w", str(_PROJECT_ROOT),

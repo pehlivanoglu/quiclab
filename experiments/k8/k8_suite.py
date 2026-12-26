@@ -18,7 +18,7 @@ rate in Mb/s). parts.py holds the building blocks. Here:
 - AQM `mix`: the root egress PIE, the other shaped egresses pfifo / CoDel alternating in depth order (PAR3: pfifo,
   CoDel, PIE); pfifo is always 150 ms (the design's pfifo50 / pfifo100 rows both become this);
 - event families surge / ramp / tcp / web / persist, targets rotating over the link depths; join families sjoin / hjoin /
-  hchurn (4 churn roles per leaf);
+  hchurn (5 churn roles per leaf);
 - a recording with a fault (quiclab/recording.py) moves out and is recorded again; three in a row stop the campaign.
 
 ABR is not implemented: the abr block (12 rows) is left out unless --abr off is given (then it runs without adaptation).
@@ -90,9 +90,10 @@ TOPOS = {
 # (S) event families: one event per cell, cells cycled; persist has its own calm gap; web 20-25 s (user 2026-12-21:
 # salvo queues took 5 s typical, 9 s p90 to settle in the smoke runs, close to the 10-15 s default)
 FAMILY_GAP = {"persist": (P.PERSIST_CALM_S, P.PERSIST_CALM_S), "web": (20.0, 25.0)}
-CHURN = {1: [(0.0, None)], 2: [(80.0, None)], 3: [(0.0, 300.0)], 4: [(0.0, 200.0), (400.0, None)]}
-# (S) per leaf: role 1 present throughout, 2 joins at 80 s, 3 leaves at 300 s, 4 leaves at 200 s and rejoins at
-# 400 s (v4 H-CHURN's pattern scaled from 900 to 600 s); clients beyond the fourth of a leaf are present throughout
+CHURN = {2: (80.0, None), 3: (0.0, 300.0), 4: (0.0, 200.0), 5: (400.0, None)}
+# (S) per leaf: role 1 present throughout, 2 joins at 80 s, 3 leaves at 300 s, 4 leaves at 200 s, 5 joins at
+# 400 s (v4 H-CHURN's pattern scaled from 900 to 600 s); clients beyond the fifth of a leaf are present throughout.
+# No client comes back after leaving (user 2026-12-25)
 HJOIN_TARGETS = {"U3": ("X", "Y", "root"), "U4": ("L4", "Y", "root")}   # (S) matrix v3, join block
 JOIN_U = (1.05, 1.15)                    # (S) v4 H-JOIN
 REPS = 2                                 # (S, user 2026-12-21) seeds per campaign run
@@ -328,15 +329,14 @@ def plan_events(t: P.Topo, row: Row) -> tuple[list, list]:
         links = [name for name, *_ in TOPOS[row.topology]["links"]]
         st.independent(links, rng, row.duration)
         sessions = churn_sessions(t)
-        for sid, ss in sessions.items():
-            for k, (on, off) in enumerate(ss):
-                if not (k == 0 and on == 0):
-                    st.events.append({"at_s": on, "type": "join", "subscriber": sid})
-                if off is not None:
-                    st.events.append({"at_s": off, "type": "leave", "subscriber": sid})
+        for sid, (on, off) in sessions.items():
+            if on:
+                st.events.append({"at_s": on, "type": "join", "subscriber": sid})
+            if off is not None:
+                st.events.append({"at_s": off, "type": "leave", "subscriber": sid})
         for w in st.windows:
             w["expected"] = sorted(c for c in w["expected"]
-                                   if any(a <= w["start"] and (b is None or b >= w["end"]) for a, b in sessions[c]))
+                                   if sessions[c][0] <= w["start"] and (sessions[c][1] is None or sessions[c][1] >= w["end"]))
     else:
         raise ValueError(row.event)
     st.events.sort(key=lambda e: e["at_s"])
@@ -352,12 +352,9 @@ def loss_events(t: P.Topo, row: Row) -> list[dict]:
             for c in t.links if c["to"] in t.rates for d in ("forward", "reverse")]
 
 
-def churn_sessions(t: P.Topo) -> dict[str, list[tuple[float, float | None]]]:
-    out = {}
-    for c in sorted(t.rates):
-        k = int(c[1:])
-        out[c] = CHURN.get(k, [(0.0, None)])
-    return out
+def churn_sessions(t: P.Topo) -> dict[str, tuple[float, float | None]]:
+    """(join, leave) of every client"""
+    return {c: CHURN.get(int(c[1:]), (0.0, None)) for c in sorted(t.rates)}
 
 
 # ---------------------------------------------------------------- checks

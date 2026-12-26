@@ -12,7 +12,7 @@ Choices where the paper is not specific (FLAG):
   - moving average: the last 15 intervals up to and including the current one (causal);
   - delay adjustment: per flow, a link's state is read one propagation delay (link to client, initial link delays)
     earlier, i.e. as it reaches the measurement point at the receiver;
-  - a link counts for a flow only while the flow is in a session.
+  - a link counts for a flow only while the flow is connected.
 Per flow and interval: label = the stable bottleneck on its path (hop "a->b"); -1 none; "multi" when it has several
 stable bottlenecks whose flow sets differ (ignored, paper); with several bottlenecks of the same flow set, the one
 nearest the client. Grouping: flows with the same label (not -1 / multi) share a bottleneck.
@@ -70,7 +70,7 @@ def compute(run: Path) -> tuple[list[dict], list[dict], dict]:
     # per flow: its stable bottlenecks per interval, delay adjusted
     bn = {}
     for flow, hops in data.flows.items():
-        sess = data.sessions[flow]
+        joined, left = data.presence[flow]
         rows = [[] for _ in range(n)]
         for i, h in enumerate(hops):
             if h not in stable:
@@ -78,7 +78,7 @@ def compute(run: Path) -> tuple[list[dict], list[dict], dict]:
             lag = int(round(downstream_s(hops, i) / T_S))
             for k in range(n):
                 j = k - lag
-                if j >= 0 and stable[h][j] and any(a <= starts[k] < b for a, b in sess):
+                if j >= 0 and stable[h][j] and joined <= starts[k] < left:
                     rows[k].append(h)
         bn[flow] = rows
     members = {}                                     # (hop, k) -> flows with that stable bottleneck
@@ -100,7 +100,7 @@ def compute(run: Path) -> tuple[list[dict], list[dict], dict]:
             "duration_s": data.duration,
             "queues": {C.hop_name(h): {"source": q.source, "sample_interval_s": round(q.interval_s, 5), "delay_line_packets": round(q.delay_line, 2),
                                        "coarse": bool(q.interval_s > T_S / 4)} for h, q in data.queues.items()},
-            "sessions": data.sessions}
+            "presence": data.presence}
     return links, labels, meta
 
 

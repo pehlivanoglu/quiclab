@@ -477,16 +477,15 @@ def test_match_path_does_not_trust_a_hop_whose_count_differs():
     assert out["r2"][1] == 0.0 and out["r3"][1] == 0.0 and set(out["r3"][0].tolist()) == {-1}
 
 
-def test_match_run_reads_every_session_and_reports_per_egress(tmp_path):
+def test_match_run_reports_per_egress(tmp_path):
     pub = tmp_path / "publishers" / "pub"
     pub.mkdir(parents=True)
     (pub / "sub-a-pkts.csv").write_text("send_mono_us,pn,size\n1000,1,1400\n1010,2,1400\n")
-    (pub / "sub-a_2-pkts.csv").write_text("send_mono_us,pn,size\n9000,0,1400\n")
-    t = _flow_table([1005, 1015, 9005], [1442] * 3)
+    t = _flow_table([1005, 1015], [1442] * 2)
     out = rt.match_run(tmp_path, [("e", t)], {"sub-a": ("pub", "10.99.0.2", "10.99.0.3"),
                                              "sub-b": ("pub", "10.99.0.2", "10.99.0.4")})
     assert set(out) == {("e", "sub-a")}
-    assert out["e", "sub-a"]["idx"].tolist() == [0, 1, 2] and out["e", "sub-a"]["rate"] == 1.0
+    assert out["e", "sub-a"]["idx"].tolist() == [0, 1] and out["e", "sub-a"]["rate"] == 1.0
 
 
 def test_packets_written_as_parquet_and_read_identically_to_csv(tmp_path):
@@ -565,18 +564,3 @@ def test_compact_traces_keeps_csv_without_pyarrow_or_on_mismatch(tmp_path, monke
     assert not (d / "r1-eth2-packets.parquet").exists()
 
 
-def test_sender_sessions_join_rejoined_subscriber(tmp_path):
-    """A subscriber that left and joined again has <sid>-pkts.csv and <sid>_2-pkts.csv; both are its packets
-    (pn offset so they stay unique) and the ACK table follows the same offset."""
-    pub = tmp_path
-    (pub / "a4-pkts.csv").write_text("send_mono_us,pn,size\n100,10,1200\n200,11,1200\n")
-    (pub / "a4-pktacks.csv").write_text("ack_mono_us,ranges\n150,10-10\n")
-    (pub / "a4_2-pkts.csv").write_text("send_mono_us,pn,size\n900,0,1200\n950,1,1200\n")
-    (pub / "a4_2-pktacks.csv").write_text("ack_mono_us,ranges\n990,0-1\n")
-    (pub / "a40-pkts.csv").write_text("send_mono_us,pn,size\n1,0,1200\n")      # another subscriber
-    assert rt.sender_sessions(pub, "a4") == ["a4", "a4_2"]
-    s = rt.read_sender_sessions(pub, "a4")
-    assert s["send_mono_us"].tolist() == [100, 200, 900, 950] and s["pn"].tolist() == [10, 11, 12, 13]
-    first = rt.first_ack_sessions(pub, s)
-    assert [int(first[p]) for p in s["pn"]] == [150, -1, 990, 990]
-    assert rt.read_sender_sessions(pub, "b1") is None

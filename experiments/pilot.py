@@ -37,6 +37,7 @@ from quiclab.config.schema import load_topology  # noqa: E402
 from quiclab.runtime import remove_partial_run, run_finished  # noqa: E402
 
 RATE = {"a1": 6000, "a2": 2500, "a3": 4000, "a4": 8000, "b1": 2500, "b2": 6000, "ctrl": 4000}      # kb/s
+LATER = "b3"                                 # churn runs only: b1 leaves, and this new client with b1's rate and path joins
 DELAY = {"a1": 10, "a2": 25, "a3": 45, "a4": 75, "b1": 20, "b2": 45, "ctrl": 15}                   # one way, access link, ms
 LONG = {"a1": 60, "a2": 70, "a3": 85, "a4": 95, "b1": 65, "b2": 95, "ctrl": 80}
 FIRST_HOP_MS, MAX_OWD_MS = 5, 100
@@ -93,18 +94,20 @@ def cross(clients, capacity: float, load: float) -> float:
 def plan(run: Run) -> tuple[dict, dict, list[dict]]:
     """(topology, scenario, events with the clients expected to be congested)"""
     delay = LONG if run.delay == "long" else DELAY
-    router = {c: "r2" if c == "a1" else "ra" if c in A else "rb" if c in B else "r0" for c in RATE}
+    rate = RATE | ({LATER: RATE["b1"]} if run.churn else {})
+    delay = delay | {LATER: delay["b1"]}
+    router = {c: "r2" if c == "a1" else "ra" if c in A else "rb" if c in (*B, LATER) else "r0" for c in rate}
     metrics = {"queue_metrics": {"enabled": True, "interval_ms": 25}}
     topology = {
         "publishers": {"pub": {"cc_algo": run.cc, "send_buffer_ms": 500, "ladder_kbps": sorted(set(RATE.values()))}},
-        "subscribers": {c: {"connects_to": "pub", "rate_kbps": r} for c, r in RATE.items()},
+        "subscribers": {c: {"connects_to": "pub", "rate_kbps": r} for c, r in rate.items()},
         "routers": {r: metrics for r in ("r0", "r1", "ra", "rb", "r2")},
         "traffic": {"senders": [{"id": "tx-core"}, {"id": "tx-a"}], "receivers": [{"id": "rx-core"}, {"id": "rx-a"}],
                     "routes": {"core": {"path": ["tx-core", "r0", "r1", "rx-core"]},
                                "leaf-a": {"path": ["tx-a", "r1", "ra", "rx-a"]}}},
         "links": [{"from": x, "to": y} for x, y in [("pub", "r0"), ("r0", "r1"), ("r1", "ra"), ("r1", "rb"), ("ra", "r2"), ("tx-core", "r0"),
                                                     ("r1", "rx-core"), ("tx-a", "r1"), ("ra", "rx-a"),
-                                                    *((router[c], c) for c in RATE)]]}
+                                                    *((router[c], c) for c in rate)]]}
 
     def access(c: str) -> dict:
         out = {"delay_ms": delay[c]}
@@ -121,7 +124,7 @@ def plan(run: Run) -> tuple[dict, dict, list[dict]]:
              {"from": "ra", "to": "r2", "forward": {"bandwidth_mbps": ACCESS}},
              *({"from": f"tx-{x}", "to": r, "forward": {"delay_ms": rtt / 2}} for (x, rtt), r in zip(CROSS_RTT_MS.items(), ("r0", "r1"))),
              *({"from": r, "to": f"rx-{x}", "reverse": {"delay_ms": rtt / 2}} for (x, rtt), r in zip(CROSS_RTT_MS.items(), ("r1", "ra"))),
-             *({"from": router[c], "to": c, "forward": access(c), "reverse": access(c)} for c in RATE)]
+             *({"from": router[c], "to": c, "forward": access(c), "reverse": access(c)} for c in rate)]
     egress = {"r0": {"r1": CORE}, "r1": {"ra": LEAF_A, "rb": LEAF_B}, "ra": {"r2": ACCESS}}
     routers = {r: {"aqm": "pfifo", "egress": {n: queue(run, c) for n, c in e.items()}} for r, e in egress.items()}
     routers["ra"]["egress"]["r2"] = queue(run, DROP_TO)      # a limit is in packets: 150 ms at 40 Mb/s would be 1.5 s after the drop
@@ -140,7 +143,7 @@ def plan(run: Run) -> tuple[dict, dict, list[dict]]:
               {"at_s": 66, "type": "link", "from": "ra", "to": "r2", "bandwidth_mbps": ACCESS, "label": "access-back"},
               burst(78, "short", "leaf-a", A, LEAF_A, 3.0, 0.15)]
     if run.churn:
-        events += [{"at_s": 46, "type": "leave", "subscriber": "b1"}, {"at_s": 55, "type": "join", "subscriber": "b1"},
+        events += [{"at_s": 46, "type": "leave", "subscriber": "b1"}, {"at_s": 55, "type": "join", "subscriber": LATER},
                    {"at_s": 84, "type": "pause", "subscriber": "b2", "duration_s": 3}]
     expect = [{"event": "mild", "what": "leaf A at 90 %", "start_s": 12, "end_s": 17, "expect": []},
               {"event": "leaf-over", "what": "8 TCP flows on leaf A" if run.churn else "leaf A at 130 %", "start_s": 25,
@@ -169,11 +172,6 @@ def write_plans(folder: Path) -> dict[str, tuple[Path, Path]]:
     return out
 
 
-def problem(run_dir: Path) -> str:
-    """"" for a sound recording with labels, else what is wrong"""
-    return recording.fault(run_dir) or ("" if (run_dir / "truth" / "congestion.csv").exists() else "no congestion labels")
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     how = ap.add_mutually_exclusive_group(required=True)
@@ -192,7 +190,7 @@ def main() -> int:
     for i, (name, (topology, scenario)) in enumerate(plans.items(), 1):
         run_dir = campaign / name
         if run_finished(run_dir):
-            why = problem(run_dir)
+            why = recording.fault(run_dir)
             if why:
                 bad.append(name)
             print(f"== {name}: finished before, kept; {why or 'recording ok'}")
@@ -205,10 +203,14 @@ def main() -> int:
         t0 = time.monotonic()
         code = subprocess.run([sys.executable, "-m", "quiclab", "--runs-dir", str(campaign), "run", "-c", str(topology),
                                "-s", str(scenario), "--run-id", name], cwd=ROOT).returncode
-        why = f"exit code {code}" if code else problem(run_dir)
+        why = f"exit code {code}" if code else recording.fault(run_dir)
         if why:
             bad.append(name)
         print(f"== {name}: {why or 'recording ok'} ({time.monotonic() - t0:.0f} s)", flush=True)
+        if not why:
+            events = json.loads((campaign / "_gen" / f"{name}-plan.json").read_text())["events"]
+            for w in recording.warnings(run_dir, [(e["start_s"], e["end_s"], e["expect"]) for e in events]):
+                print(f"   look at: {w}", flush=True)
         if code and i == 1:
             print("STOP: the first run failed")
             return 1

@@ -30,7 +30,6 @@ import shutil
 import subprocess
 import threading
 import time
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,7 +60,9 @@ from quiclab.orchestrator.shaping import (
 )
 from quiclab.orchestrator.scenario_runner import EventLog, ScenarioRunner
 from quiclab.runtime import (
+    CODE_ENV,
     all_node_ids,
+    code_version,
     default_run_id,
     default_runs_dir,
     edge_interfaces,
@@ -190,6 +191,7 @@ class MininetBackend:
             (run_dir / sub).mkdir()
         shutil.copyfile(topology_path, run_dir / "topology.yaml")
         shutil.copyfile(scenario_path, run_dir / "scenario.yaml")
+        (run_dir / "code.json").write_text(os.environ.get(CODE_ENV) or json.dumps(code_version(), indent=1))
         _modprobe_modules(topology, scenario)
 
         net = Mininet(controller=None, build=False, autoSetMacs=True)
@@ -240,9 +242,7 @@ class MininetBackend:
             processes.extend(_start_iperf_servers(net, topology, scenario, record, info))
             processes.extend(_start_ppbp(net, topology, scenario, record, start_unix_ns // 1000, info))
             initial = [sid for sid in topology.subscribers if scenario.join_at(sid) == 0]
-            launches: Counter = Counter()
             for sid in initial:
-                launches[sid] += 1
                 clients[sid] = _launch_subscriber(net, topology, sid, record, info)
             _await_connected(topology, initial, record)
             time.sleep(max(0.0, record.epoch_mono_s - time.monotonic()))
@@ -265,7 +265,7 @@ class MininetBackend:
                                           + (f" cc={e.cc}" if e.cc else "")),
                 # qvideo-server holds the pause window since setup; the row records it.
                 "pause": lambda e: (e.subscriber, f"pause {e.subscriber} duration_s={e.duration_s:g}"),
-                "join": lambda e: _join(net, topology, e.subscriber, record, clients, launches, info),
+                "join": lambda e: _join(net, topology, e.subscriber, record, clients, info),
                 "leave": lambda e: _leave(e.subscriber, clients),
             })
             try:  # GT-Q health input; never stops the run
@@ -433,11 +433,13 @@ class MininetBackend:
             status, out = _node_command_status(net.get(nid), cmd)
             if status:
                 raise OrchestratorError(f"{nid}: {cmd!r} failed: {out or f'exit {status}'}")
-        # The installed qdiscs of every router and publisher interface, as tc prints them.
+        # What is installed on both ends of every link, as tc prints it (the classes hold the rates);
+        # recording.py compares it with the plan.
         with (record.run_dir / "qdiscs.txt").open("w") as fh:
-            for nid in (*topology.publishers, *topology.routers):
-                for iface, _ in record.node_iface_ips.get(nid, []):
-                    fh.write(f"== {nid} {iface}\n{net.get(nid).cmd(f'tc qdisc show dev {iface}').strip()}\n")
+            for edge in edge_interfaces(topology):
+                for nid, iface in ((edge.a, edge.a_iface), (edge.b, edge.b_iface)):
+                    shown = [net.get(nid).cmd(f"tc {kind} show dev {iface}").strip() for kind in ("qdisc", "class")]
+                    fh.write("\n".join([f"== {nid} {iface}", *filter(None, shown)]) + "\n")
         # The AQM-level filters (fq_codel catch-all, cake pins) per router interface, for the pin check.
         with (record.run_dir / "tc-filters.txt").open("w") as fh:
             for nid in topology.routers:
@@ -580,19 +582,15 @@ def _launch_publishers(net, topology: TopologyConfig, record: RunRecord, start_u
     return started
 
 
-def _launch_subscriber(net, topology: TopologyConfig, sid: str, record: RunRecord, info,
-                       client_id: str | None = None) -> subprocess.Popen:
-    """Start the subscriber's client on its node. client_id (default sid) is the
-    id it sends the publisher and the prefix of both ends' files: a re-join
-    after a leave runs as `<sid>_<n>` so the first session's files survive."""
-    client_id = client_id or sid
+def _launch_subscriber(net, topology: TopologyConfig, sid: str, record: RunRecord, info) -> subprocess.Popen:
+    """Start the subscriber's client on its node. sid is the id it sends the publisher and the prefix of both ends' files."""
     subscriber = topology.subscribers[sid]
     publisher = topology.publishers[subscriber.connects_to]
     argv = [
         str(_QVIDEO_CLIENT),
         f"--host={subscriber.connects_to}",
         f"--port={publisher.listen_port}",
-        f"--id={client_id}",
+        f"--id={sid}",
         f"--rate_kbps={subscriber.rate_kbps}",
         f"--phase_ms={subscriber.phase_ms}",
         f"--fps={publisher.fps}",
@@ -601,8 +599,8 @@ def _launch_subscriber(net, topology: TopologyConfig, sid: str, record: RunRecor
         f"--out_dir={record.run_dir / 'clients'}",
         "--logtostderr",
     ]
-    info(f"*** {client_id}: {shlex.join(argv)}\n")
-    return _popen(net, sid, argv, record.run_dir / "logs" / f"{client_id}.log")
+    info(f"*** {sid}: {shlex.join(argv)}\n")
+    return _popen(net, sid, argv, record.run_dir / "logs" / f"{sid}.log")
 
 
 def _await_connected(topology: TopologyConfig, subscribers: list[str], record: RunRecord) -> None:
@@ -627,13 +625,11 @@ def _await_connected(topology: TopologyConfig, subscribers: list[str], record: R
 _spawn_lock = threading.Lock()
 
 
-def _join(net, topology, sid: str, record: RunRecord, clients: dict, launches: Counter, info) -> tuple[str, str]:
+def _join(net, topology, sid: str, record: RunRecord, clients: dict, info) -> tuple[str, str]:
     # Mininet node shells are not thread-safe; popen spawns mnexec directly.
     with _spawn_lock:
-        launches[sid] += 1
-        client_id = Scenario.session_id(sid, launches[sid])
-        clients[sid] = _launch_subscriber(net, topology, sid, record, info, client_id)
-    return sid, f"id={client_id} pid={clients[sid].pid}"
+        clients[sid] = _launch_subscriber(net, topology, sid, record, info)
+    return sid, f"pid={clients[sid].pid}"
 
 
 def _leave(sid: str, clients: dict) -> tuple[str, str]:
@@ -772,7 +768,7 @@ IPERF_FIELDS = (
 
 
 def iperf_json_to_csv(json_path: Path, csv_path: Path) -> None:
-    """One row per iperf3 interval (summed over parallel streams)."""
+    """One row per iperf3 interval: summed over parallel streams, their mean for rtt_us."""
     data = json.loads(json_path.read_text() or "{}")
     start_unix = data.get("start", {}).get("timestamp", {}).get("timesecs", 0)
     with csv_path.open("w", newline="") as out:
@@ -781,7 +777,7 @@ def iperf_json_to_csv(json_path: Path, csv_path: Path) -> None:
         for interval in data.get("intervals", []):
             total = interval["sum"]
             streams = interval.get("streams", [])
-            single = streams[0] if len(streams) == 1 else {}
+            cwnd, rtt = ([s[k] for s in streams if k in s] for k in ("snd_cwnd", "rtt"))
             writer.writerow({
                 "flow": json_path.stem,
                 "unix_s": f"{start_unix + total['start']:.3f}",
@@ -790,8 +786,8 @@ def iperf_json_to_csv(json_path: Path, csv_path: Path) -> None:
                 "bytes": total.get("bytes", ""),
                 "bits_per_second": f"{total.get('bits_per_second', 0):.0f}",
                 "retransmits": total.get("retransmits", ""),
-                "snd_cwnd_bytes": single.get("snd_cwnd", ""),
-                "rtt_us": single.get("rtt", ""),
+                "snd_cwnd_bytes": sum(cwnd) if cwnd else "",
+                "rtt_us": round(sum(rtt) / len(rtt)) if rtt else "",
                 "jitter_ms": total.get("jitter_ms", ""),
                 "lost_packets": total.get("lost_packets", ""),
                 "packets": total.get("packets", ""),

@@ -16,13 +16,11 @@ import argparse
 import csv
 import json
 import math
-from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 
-from quiclab.config.scenario import Scenario
 from quiclab.config.schema import load_topology
 from evaluation.truth import common as C
 
@@ -43,7 +41,7 @@ class Params:                        # section 3
 
 @dataclass
 class Session:
-    """One connection of a client: its frames in send order. Times in seconds; recv = inf when a frame never arrived."""
+    """The connection of a client: its frames in send order. Times in seconds; recv = inf when a frame never arrived."""
     send: np.ndarray
     recv: np.ndarray
     end: float                       # the client left, or the run ended
@@ -64,15 +62,15 @@ def holds(send: np.ndarray, first: int, last: int, interval: float, p: Params) -
     return send[last] - send[first] + interval >= p.hold_ms / 1000 - interval / 2
 
 
-def normal_of(sessions: list[Session], p: Params) -> float | None:
-    """4.3: the client's normal latency (s), over all its connections; None with too few frames"""
-    lat = np.concatenate([s.recv - s.send for s in sessions]) if sessions else np.empty(0)
+def normal_of(s: Session, p: Params) -> float | None:
+    """4.3: the client's normal latency (s); None with too few frames"""
+    lat = s.recv - s.send
     lat = lat[np.isfinite(lat)]
     return float(np.percentile(lat, p.base_pct)) if len(lat) >= p.min_frames else None
 
 
 def label(s: Session, normal: float, p: Params) -> tuple[list[dict], list[tuple[float, float, str]]]:
-    """4.4-4.9 for one connection: (episodes, timeline)"""
+    """4.4-4.9: (episodes, timeline)"""
     if not len(s.send):
         return [], []
     latency = s.recv - s.send
@@ -139,7 +137,7 @@ def _pauses(index: np.ndarray, send: np.ndarray, start: float, fps: float) -> li
     return out
 
 
-def load(run: Path, p: Params) -> dict[str, list[Session]]:
+def load(run: Path, p: Params) -> dict[str, Session]:
     run = Path(run)
     topo = load_topology(run / "topology.yaml")
     events = _rows(run / "events.csv")
@@ -150,17 +148,13 @@ def load(run: Path, p: Params) -> dict[str, list[Session]]:
     detail = dict(x.split("=", 1) for x in epoch["detail"].split() if "=" in x)
     stream_start = (int(detail["stream_start_unix_us"]) - zero) / 1e6
     end = next(float(e["applied_s"]) for e in events if e["event"] == "end")
-    leaves = defaultdict(list)
-    for e in events:
-        if e["event"] == "leave" and e["status"] == "applied":
-            leaves[e["target"]].append(float(e["applied_s"]))
-    out: dict[str, list[Session]] = {sid: [] for sid in topo.subscribers}
+    left = {e["target"]: float(e["applied_s"]) for e in events if e["event"] == "leave" and e["status"] == "applied"}
+    out = {sid: Session(np.empty(0), np.empty(0), end, []) for sid in topo.subscribers}
     for path in sorted((run / "publishers").glob("*/*-frames.csv")):
-        stem = path.name[:-len("-frames.csv")]
-        sid, _ = Scenario.session_of(stem, topo.subscribers)
+        sid = path.name[:-len("-frames.csv")]
         sub, pub = topo.subscribers[sid], topo.publishers[path.parent.name]
         sent = {int(r["index"]): int(r["send_us"]) for r in _rows(path)}
-        drops = path.with_name(f"{stem}-drops.csv")
+        drops = path.with_name(f"{sid}-drops.csv")
         dropped = {int(r["index"]): int(r["t_us"]) - int(r["age_us"]) for r in _rows(drops)} if drops.exists() else {}
         client = run / "clients" / path.name
         got = {int(r["index"]): int(r["recv_us"]) for r in _rows(client)} if client.exists() else {}
@@ -170,14 +164,12 @@ def load(run: Path, p: Params) -> dict[str, list[Session]]:
         recv = np.array([(got[i] - zero) / 1e6 if i in got else math.inf for i in sorted(both)])
         was_dropped = np.array([i in dropped for i in sorted(both)], dtype=bool)
         first = send[0] if len(send) else 0.0
-        stop = min([t for t in leaves[sid] if t > first] + [end])
+        stop = left.get(sid, end)
         begin = first + p.startup_s                 # the CCA is still speeding up: not labelled, not in normal (4.1)
         pauses = [(max(a, begin), min(b, stop)) for a, b in _pauses(index, send, stream_start + sub.phase_ms / 1000, pub.fps)
                   if a < stop and b > begin]
         keep = (send >= begin) & (send <= stop) & (np.isfinite(recv) | was_dropped | (send < stop - p.tail_s))                # 4.1
-        out[sid].append(Session(send[keep], recv[keep], stop, pauses))
-    for sessions in out.values():
-        sessions.sort(key=lambda s: s.end)
+        out[sid] = Session(send[keep], recv[keep], stop, pauses)
     return out
 
 
@@ -192,22 +184,21 @@ def compute(run: Path, p: Params = Params()) -> tuple[list[dict], list[dict], li
     """(episodes, clients, timeline) of a run"""
     run = Path(run)
     episodes, clients, timeline = [], [], []
-    for sid, sessions in load(run, p).items():
-        normal = normal_of(sessions, p)
+    for sid, s in load(run, p).items():
+        normal = normal_of(s, p)
         row = {"run_id": run.name, "client_id": sid, "status": "labelled" if normal is not None else "normal unknown",
-               "normal_ms": "" if normal is None else round(normal * 1000, 3), "frames": sum(len(s.send) for s in sessions),
-               "missing_frames": int(sum(np.isinf(s.recv).sum() for s in sessions)),
+               "normal_ms": "" if normal is None else round(normal * 1000, 3), "frames": len(s.send),
+               "missing_frames": int(np.isinf(s.recv).sum()),
                "congested_s": "", "ambiguous_s": "", "clear_s": ""}
         if normal is not None:
             total = dict.fromkeys(("congested", "ambiguous", "clear"), 0.0)
-            for s in sessions:
-                found, spans = label(s, normal, p)
-                episodes += [{"run_id": run.name, "client_id": sid,
-                              **{key: round(v, 6 if key.startswith("t_") else 3) if isinstance(v, float) else v for key, v in e.items()}}
-                             for e in found]
-                for a, b, word in spans:
-                    total[word] += b - a
-                    timeline.append({"client_id": sid, "t_start": round(a, 6), "t_end": round(b, 6), "label": word})
+            found, spans = label(s, normal, p)
+            episodes += [{"run_id": run.name, "client_id": sid,
+                          **{key: round(v, 6 if key.startswith("t_") else 3) if isinstance(v, float) else v for key, v in e.items()}}
+                         for e in found]
+            for a, b, word in spans:
+                total[word] += b - a
+                timeline.append({"client_id": sid, "t_start": round(a, 6), "t_end": round(b, 6), "label": word})
             row.update({f"{word}_s": round(v, 3) for word, v in total.items()})
         clients.append(row)
     return episodes, clients, timeline

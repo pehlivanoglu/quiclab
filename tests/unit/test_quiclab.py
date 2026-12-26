@@ -169,9 +169,9 @@ def test_router_metrics_follow_receiver_side_egresses() -> None:
                                         "bursts": [{"start_s": 0, "duration_s": 1, "rate_mbps": 2}]}),
          "unknown traffic route"),
         (lambda d: d["events"].extend([{"at_s": 5, "type": "leave", "subscriber": "sub-d"},
-                                       {"at_s": 8, "type": "leave", "subscriber": "sub-d"}]), "leaves before it joins"),
-        (lambda d: d["events"].append({"at_s": 20, "type": "join", "subscriber": "sub-d"}), "joins twice"),
-        (lambda d: d["events"].append({"at_s": 10, "type": "leave", "subscriber": "sub-d"}), "two membership events"),
+                                       {"at_s": 8, "type": "leave", "subscriber": "sub-d"}]), "join once and leave once"),
+        (lambda d: d["events"].append({"at_s": 20, "type": "join", "subscriber": "sub-d"}), "join once and leave once"),
+        (lambda d: d["events"].append({"at_s": 10, "type": "leave", "subscriber": "sub-d"}), "join once and leave once"),
         (lambda d: d["events"].append({"at_s": 5, "type": "join", "subscriber": "ghost"}), "not a topology subscriber"),
     ],
 )
@@ -203,34 +203,17 @@ def test_scenario_initial_conditions_merge_defaults() -> None:
     assert scenario.join_at("sub-d") == 10 and scenario.join_at("sub-a") == 0
 
 
-def test_subscriber_sessions_alternate_and_get_session_ids() -> None:
-    raw = _scenario_raw("shared-cross.yaml")
-    raw["events"] += [{"at_s": 30, "type": "leave", "subscriber": "sub-d"},
-                      {"at_s": 50, "type": "join", "subscriber": "sub-d"},
-                      {"at_s": 40, "type": "leave", "subscriber": "sub-a"},
-                      {"at_s": 60, "type": "join", "subscriber": "sub-a"},
-                      {"at_s": 70, "type": "leave", "subscriber": "sub-a"}]
-    scenario = Scenario.model_validate(raw).check_against(_shared())
-    assert scenario.sessions("sub-d") == [(10, 30), (50, None)]
-    assert scenario.sessions("sub-a") == [(0.0, 40), (60, 70)]
-    assert scenario.sessions("sub-b") == [(0.0, None)]
-    assert Scenario.session_id("sub-a", 1) == "sub-a" and Scenario.session_id("sub-a", 2) == "sub-a_2"
-    subs = {"sub-a", "sub-b"}
-    assert Scenario.session_of("sub-a_2", subs) == ("sub-a", 2) and Scenario.session_of("sub-a_12", subs) == ("sub-a", 12)
-    assert Scenario.session_of("sub-a", subs) == ("sub-a", 1) and Scenario.session_of("sub-x_2", subs) == ("sub-x_2", 1)
-    assert Scenario.session_of("sub-a_1", subs) == ("sub-a_1", 1)
-
-
-def test_later_session_id_must_not_collide_with_a_subscriber() -> None:
-    import copy
-    topology = _shared()
-    raw_topology = topology.model_dump(by_alias=True)
-    raw_topology["subscribers"]["sub-a_2"] = copy.deepcopy(raw_topology["subscribers"]["sub-a"])
-    raw_topology["links"] += [{**copy.deepcopy(link), "to": "sub-a_2"} for link in raw_topology["links"] if link["to"] == "sub-a"]
-    raw = _scenario_raw("shared-cross.yaml")
-    raw["events"] += [{"at_s": 40, "type": "leave", "subscriber": "sub-a"}, {"at_s": 60, "type": "join", "subscriber": "sub-a"}]
-    with pytest.raises(ValueError, match="already a topology subscriber"):
-        Scenario.model_validate(raw).check_against(type(topology).model_validate(raw_topology))
+def test_a_subscriber_connects_once() -> None:
+    def scenario(*events):
+        raw = _scenario_raw("shared-cross.yaml")
+        raw["events"] += [{"at_s": t, "type": kind, "subscriber": sid} for t, kind, sid in events]
+        return Scenario.model_validate(raw).check_against(_shared())
+    s = scenario((30, "leave", "sub-d"), (40, "leave", "sub-a"))
+    assert [s.presence(x) for x in ("sub-d", "sub-a", "sub-b")] == [(10, 30), (0, 40), (0, None)]
+    for bad in ([(30, "leave", "sub-d"), (50, "join", "sub-d")], [(40, "leave", "sub-a"), (60, "join", "sub-a")],
+                [(20, "join", "sub-d")], [(10, "leave", "sub-d")], [(30, "leave", "sub-a"), (40, "leave", "sub-a")]):
+        with pytest.raises(ValueError, match="join once and leave once"):
+            scenario(*bad)
 
 
 def test_iperf_client_argv() -> None:
@@ -318,7 +301,7 @@ def test_iperf_json_becomes_interval_csv(tmp_path: Path) -> None:
             {"sum": {"start": 0, "end": 1, "bytes": 125000, "bits_per_second": 1e6, "retransmits": 2},
              "streams": [{"snd_cwnd": 14480, "rtt": 21000}]},
             {"sum": {"start": 1, "end": 2, "bytes": 250000, "bits_per_second": 2e6, "retransmits": 0},
-             "streams": [{"snd_cwnd": 28960, "rtt": 22000}]},
+             "streams": [{"snd_cwnd": 28960, "rtt": 22000}, {"snd_cwnd": 1000, "rtt": 26000}]},
         ],
     }
     source = tmp_path / "cross.json"
@@ -327,6 +310,7 @@ def test_iperf_json_becomes_interval_csv(tmp_path: Path) -> None:
     rows = list(csv.DictReader((tmp_path / "cross.csv").open()))
     assert [r["bits_per_second"] for r in rows] == ["1000000", "2000000"]
     assert rows[1]["unix_s"] == "1001.000" and rows[0]["rtt_us"] == "21000"
+    assert (rows[1]["rtt_us"], rows[1]["snd_cwnd_bytes"]) == ("24000", "29960")      # two connections: mean RTT, summed window
 
 
 def test_scenario_runner_applies_events_on_time(tmp_path: Path) -> None:

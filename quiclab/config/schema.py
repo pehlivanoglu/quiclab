@@ -97,7 +97,7 @@ class PublisherConfig(_StrictBase):
     size_sigma: float = Field(default=0.2, ge=0, le=2)
     seed: int = Field(default=1, ge=0)
     stats_ms: int = Field(default=50, gt=0)
-    # A frame of which no byte has left the sender within this time is cancelled in QUIC. 0 = never.
+    # After this time a frame is cancelled in QUIC if no byte of it has left, and not sent again if all have. 0 = never.
     send_buffer_ms: int = Field(default=500, ge=0, le=60_000)
     # QUIC worker threads (one EventBase each); unset: one per subscriber.
     workers: int | None = Field(default=None, gt=0, le=256)

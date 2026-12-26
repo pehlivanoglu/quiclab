@@ -139,3 +139,27 @@ def traffic_route_ips(topology: TopologyConfig) -> dict[str, tuple[str, str]]:
         for index, name in enumerate(topology.traffic.routes, start=1)
     }
 
+
+CODE_ENV = "QUICLAB_CODE"      # code_version() of the host, for the container (which has no git)
+
+
+def code_version() -> dict:
+    """What a run was made with: the commit, the files that differ from it, a hash of the differences, and the
+    hashes of the built programs."""
+    root = Path(__file__).resolve().parents[1]
+
+    def git(*args: str) -> str:
+        try:
+            return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            return ""
+
+    def digest(path: Path) -> str:
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()[:16]
+
+    changed = [line[3:] for line in git("status", "--porcelain").splitlines()]
+    return {"commit": git("rev-parse", "HEAD").strip(), "changed": changed,
+            "diff": hashlib.sha256(git("diff", "HEAD").encode()).hexdigest()[:16] if changed else "",
+            "programs": {p.name: digest(p) for p in (root / "qvideo" / "build" / n for n in ("qvideo-server", "qvideo-client", "qtraffic"))
+                         if p.exists()}}

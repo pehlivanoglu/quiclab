@@ -21,9 +21,8 @@ Validated against one topology (`load_scenario`):
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import ConfigDict, Field, model_validator
@@ -426,39 +425,13 @@ class Scenario(_StrictBase):
 
     def join_at(self, subscriber: str) -> float:
         """First connection time (0 unless the subscriber's first event is a join)."""
-        return self.sessions(subscriber)[0][0]
+        return self.presence(subscriber)[0]
 
-    def sessions(self, subscriber: str) -> list[tuple[float, float | None]]:
-        """(join, leave) per session in time order; leave None = until the end.
-        Session n >= 2 runs as client id `<subscriber>_<n>` (see session_id)."""
-        times = sorted((e.at_s, e.type) for e in self.events
-                       if e.type in ("join", "leave") and e.subscriber == subscriber)
-        out: list[tuple[float, float | None]] = []
-        if not times or times[0][1] == "leave":
-            out.append((0.0, None))
-        for t, kind in times:
-            if kind == "join":
-                out.append((t, None))
-            else:
-                out[-1] = (out[-1][0], t)
-        return out
-
-    SESSION_SEP: ClassVar[str] = "_"
-    SESSION_RE: ClassVar[re.Pattern] = re.compile(r"^(.+)_([2-9]|[1-9][0-9]+)$")
-
-    @staticmethod
-    def session_id(subscriber: str, n: int) -> str:
-        return subscriber if n == 1 else f"{subscriber}{Scenario.SESSION_SEP}{n}"
-
-    @staticmethod
-    def session_of(client_id: str, subscribers) -> tuple[str, int]:
-        """(subscriber, session number) of a client id; the id itself and 1 when it
-        is not a later session of one of `subscribers` (check_against keeps such ids
-        out of the topology, so `subscribers` may also hold the session aliases)."""
-        m = Scenario.SESSION_RE.match(client_id)
-        if m and m.group(1) in subscribers:
-            return m.group(1), int(m.group(2))
-        return client_id, 1
+    def presence(self, subscriber: str) -> tuple[float, float | None]:
+        """(join, leave) of a subscriber; leave None = until the end. A subscriber connects once: whoever comes later
+        is another subscriber (check_against)."""
+        at = {e.type: e.at_s for e in self.events if e.type in ("join", "leave") and e.subscriber == subscriber}
+        return at.get("join", 0.0), at.get("leave")
 
     def check_against(self, topology: TopologyConfig) -> "Scenario":
         declared = {(link.from_, link.to) for link in topology.links}
@@ -537,20 +510,10 @@ class Scenario(_StrictBase):
                 membership.setdefault(event.subscriber, []).append((event.at_s, event.type))
         for sid, times in membership.items():
             times.sort()
-            on = times[0][1] == "leave"   # on from t=0 when the first event is a leave
-            last = -1.0
-            for t, kind in times:
-                if (kind == "join") == on:
-                    raise ValueError(f"subscriber {sid!r} {'leaves before it joins' if kind == 'leave' else 'joins twice'}"
-                                     f" at {t:g}s")
-                if t <= last:
-                    raise ValueError(f"subscriber {sid!r} has two membership events at {t:g}s")
-                on, last = kind == "join", t
-        for sid in membership:
-            for n in range(2, len(self.sessions(sid)) + 1):
-                if self.session_id(sid, n) in topology.subscribers:
-                    raise ValueError(f"session {n} of {sid!r} would run as {self.session_id(sid, n)!r},"
-                                     " which is already a topology subscriber")
+            kinds = [kind for _, kind in times]
+            if kinds not in (["join"], ["leave"], ["join", "leave"]) or times[0][0] == times[-1][0] and len(times) > 1:
+                raise ValueError(f"subscriber {sid!r} may join once and leave once, in that order, not {times};"
+                                 " a client that comes later needs its own subscriber")
         return self
 
 

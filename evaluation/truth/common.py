@@ -33,7 +33,7 @@ class RunData:
     path: Path
     duration: float
     flows: dict[str, list[tuple[str, str]]]                     # flow -> forward hops, publisher to client
-    sessions: dict[str, list[tuple[float, float]]]              # flow -> [(join, leave)] run time
+    presence: dict[str, tuple[float, float]]                    # flow -> (join, leave) run time
     queues: dict[tuple[str, str], Queue] = field(default_factory=dict)
     delay_ms: dict[tuple[str, str], float] = field(default_factory=dict)   # initial one-way delay per hop
 
@@ -53,7 +53,8 @@ def load(run: Path) -> RunData:
     data = RunData(run, float(scen.duration_s), {}, {})
     for sid, sub in topo.subscribers.items():
         data.flows[sid] = _path_hops(topo, sub.connects_to, sid)
-        data.sessions[sid] = [(a, scen.duration_s if b is None else b) for a, b in scen.sessions(sid)]
+        joined, left = scen.presence(sid)
+        data.presence[sid] = (joined, scen.duration_s if left is None else left)
     for edge, link in zip(edge_interfaces(topo), topo.links):
         fwd, rev = scen.initial_link(link.from_, link.to)
         data.delay_ms[(edge.a, edge.b)] = fwd.delay_ms or 0.0

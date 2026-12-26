@@ -613,40 +613,6 @@ def read_sender_packets(path: Path):
     return pd.read_csv(path)
 
 
-def sender_sessions(pub_dir: Path, sid: str) -> list[str]:
-    """File stems of a subscriber's sessions in send order: <sid>, then <sid>_2, <sid>_3, ... (a subscriber that
-    leaves and joins again gets a new session; the router sees all of them on the same address pair)."""
-    import re
-    more = sorted((int(m.group(1)), f"{sid}_{m.group(1)}") for p in pub_dir.glob(f"{sid}_*-pkts.csv")
-                  if (m := re.fullmatch(re.escape(sid) + r"_(\d+)-pkts\.csv", p.name)))
-    return ([sid] if (pub_dir / f"{sid}-pkts.csv").exists() else []) + [stem for _, stem in more]
-
-
-def read_sender_sessions(pub_dir: Path, sid: str):
-    """Every session's <stem>-pkts.csv of a subscriber, one table in send order; pn is offset per session so it stays
-    unique (session k's pn + the sum of (max pn + 1) of the sessions before it); column `session` = file stem."""
-    import pandas as pd
-    parts, off = [], 0
-    for stem in sender_sessions(pub_dir, sid):
-        s = read_sender_packets(pub_dir / f"{stem}-pkts.csv")
-        s = s.assign(pn=s["pn"] + off, session=stem)
-        off = int(s["pn"].max()) + 1 if len(s) else off
-        parts.append(s)
-    return pd.concat(parts, ignore_index=True) if parts else None
-
-
-def first_ack_sessions(pub_dir: Path, s) -> "np.ndarray":
-    """first_ack_us over the sessions of read_sender_sessions' table s, indexed by its offset pn (-1: never acked,
-    or the session has no <stem>-pktacks.csv)."""
-    import numpy as np
-    out = []
-    for stem, g in s.groupby("session", sort=False):
-        n = int(g["pn"].max()) + 1 - sum(len(a) for a in out)
-        acks = pub_dir / f"{stem}-pktacks.csv"
-        out.append(first_ack_us(acks, n - 1) if acks.exists() else np.full(n, -1, dtype=np.int64))
-    return np.concatenate(out) if out else np.array([], dtype=np.int64)
-
-
 def first_ack_us(path: Path, max_pn: int):
     """numpy array: first ACK receive time (mono us) per packet number, -1 if never acked."""
     import numpy as np
@@ -761,9 +727,10 @@ def match_run(run_dir: Path, tables, flows: dict[str, tuple[str, str, str]]) -> 
                 hops.setdefault(sid, {})[iface] = h
     out = {}
     for sid, per in hops.items():
-        s = read_sender_sessions(run_dir / "publishers" / flows[sid][0], sid)
-        if s is None:
+        sent = run_dir / "publishers" / flows[sid][0] / f"{sid}-pkts.csv"
+        if not sent.exists():
             continue
+        s = read_sender_packets(sent)
         for iface, (idx, rate) in match_path(per, s["send_mono_us"].tolist(), s["size"].tolist()).items():
             out[iface, sid] = {"row": per[iface]["row"], "idx": idx, "rate": rate}
     return out

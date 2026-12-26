@@ -78,7 +78,7 @@ def compute(run: Path) -> tuple[list[dict], list[dict], dict]:
             "queues": {C.hop_name(h): {"source": q.source, "sample_interval_s": round(q.interval_s, 5), "delay_line_packets": round(q.delay_line, 2)}
                        for h, q in data.queues.items()},
             "candidates": {f: [C.hop_name(h) for h in hops if h in data.queues] for f, hops in data.flows.items()},
-            "sessions": data.sessions}
+            "presence": data.presence}
     return rows, inter, meta
 
 

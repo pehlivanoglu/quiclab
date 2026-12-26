@@ -25,7 +25,7 @@ def video(seconds=30.0, normal=0.050, changes=()):
 
 
 def episodes(s, p=P):
-    return G.label(s, G.normal_of([s], p), p)[0]
+    return G.label(s, G.normal_of(s, p), p)[0]
 
 
 def test_the_example_of_the_spec():
@@ -74,9 +74,9 @@ def test_an_episode_still_open_at_the_end():
 
 
 def test_normal_needs_thirty_frames_that_arrived():
-    assert G.normal_of([video(seconds=29 * DT)], P) is None
-    assert G.normal_of([video(seconds=1.0)], P) == pytest.approx(0.050)
-    assert G.normal_of([video(changes=[(3, 30, INF)])], P) == pytest.approx(0.050)
+    assert G.normal_of(video(seconds=29 * DT), P) is None
+    assert G.normal_of(video(seconds=1.0), P) == pytest.approx(0.050)
+    assert G.normal_of(video(changes=[(3, 30, INF)]), P) == pytest.approx(0.050)
 
 
 def test_timeline_covers_the_session_once():
@@ -141,25 +141,21 @@ def test_a_run_folder(tmp_path):
     assert float(c["congested_s"]) + float(c["ambiguous_s"]) + float(c["clear_s"]) == pytest.approx(17, abs=0.01)      # 20 s without the first 3
 
 
-def test_a_client_that_leaves_and_comes_back(tmp_path):
-    one, two = [(i, i / 30) for i in range(303)], [(i, i / 30) for i in range(450, 600)]
-    recv = {"a": {i: t + 0.05 for i, t in one if i < 296}, "a_2": {i: t + 0.05 for i, t in two}}
-    make(tmp_path / "r", {"a": one, "a_2": two}, (), recv, [("leave", 10.0), ("join", 14.5)])
-    first, second = G.load(tmp_path / "r", P)["a"]
-    assert first.end == 10 and first.send[-1] == pytest.approx(295 / 30, abs=1e-5) and second.end == 20
+def test_a_client_that_leaves(tmp_path):
+    fs = [(i, i / 30) for i in range(303)]                          # the last 7 were still in flight when it left
+    make(tmp_path / "r", {"a": fs}, (), {"a": {i: t + 0.05 for i, t in fs if i < 296}}, [("leave", 10.0)])
+    s = G.load(tmp_path / "r", P)["a"]
+    assert s.end == 10 and s.send[-1] == pytest.approx(295 / 30, abs=1e-5)
     episodes_, clients, _ = G.compute(tmp_path / "r")
     assert episodes_ == [] and clients[0]["missing_frames"] == 0
 
 
-def test_the_first_three_seconds_of_every_connection_are_left_out(tmp_path):
-    one, two = [(i, i / 30) for i in range(300)], [(i, i / 30) for i in range(360, 600)]
-    slow = lambda t, begin: t + (0.4 if t - begin < 1.5 else 0.05)  # noqa: E731
-    recv = {"a": {i: slow(t, 0) for i, t in one}, "a_2": {i: slow(t, 12) for i, t in two}}
-    make(tmp_path / "r", {"a": one, "a_2": two}, (), recv, [("leave", 10.0), ("join", 12.0)])
-    first, second = G.load(tmp_path / "r", P)["a"]
-    assert first.send[0] == pytest.approx(3, abs=1e-4) and second.send[0] == pytest.approx(15, abs=1e-4)
+def test_the_first_three_seconds_of_a_connection_are_left_out(tmp_path):
+    fs = [(i, i / 30) for i in range(360, 600)]                     # joins at 12 s
+    make(tmp_path / "r", {"a": fs}, (), {"a": {i: t + (0.4 if t < 13.5 else 0.05) for i, t in fs}}, [("join", 12.0)])
+    assert G.load(tmp_path / "r", P)["a"].send[0] == pytest.approx(15, abs=1e-4)
     assert G.compute(tmp_path / "r")[0] == []
-    assert len(G.compute(tmp_path / "r", G.Params(startup_s=0))[0]) == 2
+    assert len(G.compute(tmp_path / "r", G.Params(startup_s=0))[0]) == 1
 
 
 def test_congestion_that_lasts_beyond_the_start_is_labelled_from_there(tmp_path):
@@ -170,17 +166,16 @@ def test_congestion_that_lasts_beyond_the_start_is_labelled_from_there(tmp_path)
 
 
 def test_a_connection_shorter_than_the_start_has_no_labels(tmp_path):
-    fs, short = [(i, i / 30) for i in range(300)], [(i, i / 30) for i in range(540, 600)]
-    recv = {"a": {i: t + 0.05 for i, t in fs}, "a_2": {i: t + 0.4 for i, t in short}}
-    make(tmp_path / "r", {"a": fs, "a_2": short}, (), recv, [("leave", 10.0), ("join", 18.0)])
+    fs = [(i, i / 30) for i in range(540, 600)]
+    make(tmp_path / "r", {"a": fs}, (), {"a": {i: t + 0.4 for i, t in fs}}, [("join", 18.0)])
     episodes_, clients, timeline = G.compute(tmp_path / "r")
-    assert episodes_ == [] and clients[0]["frames"] == 210 and max(r["t_end"] for r in timeline) == 10
+    assert episodes_ == timeline == [] and (clients[0]["status"], clients[0]["frames"]) == ("normal unknown", 0)
 
 
 def test_late_production_is_a_server_pause(tmp_path):
     fs = [(i, max(i / 30, 10.2 if 300 <= i <= 306 else 0)) for i in range(600)]      # frames 300-306 all made at 10.2 s
     make(tmp_path / "r", {"a": fs}, (), {"a": {i: t + 0.05 for i, t in fs}})
-    s, = G.load(tmp_path / "r", P)["a"]
+    s = G.load(tmp_path / "r", P)["a"]
     assert [(round(a, 3), round(b, 3)) for a, b in s.pauses] == [(10.0, 10.2)]
     spans = [r for r in G.compute(tmp_path / "r")[2] if r["label"] == "ambiguous"]
     assert [(r["t_start"], r["t_end"]) for r in spans] == [(pytest.approx(10.0, abs=1e-3), pytest.approx(10.2, abs=1e-3))]

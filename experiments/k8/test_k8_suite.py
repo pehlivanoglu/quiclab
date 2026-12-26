@@ -157,13 +157,14 @@ def test_events_rotate_evenly_over_depths(family, tmp_path):
 
 def test_churn_roles_per_leaf(tmp_path):
     row = BY["J05"]
-    _, scen, _, _, wins = _plan(row, tmp_path)
+    _, scen, topo, _, wins = _plan(row, tmp_path)
     ev = [e for e in scen["events"] if e["type"] in ("join", "leave")]
     for leaf in "abc":
         assert {"type": "join", "subscriber": f"{leaf}2", "at_s": 80.0} in [
             {k: e[k] for k in ("type", "subscriber", "at_s")} for e in ev]
         assert any(e["type"] == "leave" and e["subscriber"] == f"{leaf}3" and e["at_s"] == 300.0 for e in ev)
-        assert any(e["type"] == "join" and e["subscriber"] == f"{leaf}4" and e["at_s"] == 400.0 for e in ev)
+        assert any(e["type"] == "join" and e["subscriber"] == f"{leaf}5" and e["at_s"] == 400.0 for e in ev) == (f"{leaf}5" in topo["subscribers"])
+    assert len({e["subscriber"] for e in ev if e["type"] == "join"} & {e["subscriber"] for e in ev if e["type"] == "leave"}) == 0
     for w in wins:   # a churned client is expected only while it is present
         if 300.0 < w["start"]:
             assert not any(c.endswith("3") and len(c) == 2 for c in w["expected"])
