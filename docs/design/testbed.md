@@ -61,7 +61,7 @@ UDP background does not react to congestion. Under overload the video is then th
 |---|---|
 | pfifo | 150 ms of the link's rate, at least 20 packets. No other depth (the baseline papers' scenarios keep the papers' queues) |
 | RED | thresholds 15 / 45 ms, limit 150 ms of the link's rate |
-| CoDel, PIE | kernel targets (5 ms, 15 ms); in K8 the limit is 150 ms of the link's rate, at least 1000 packets |
+| CoDel, PIE | kernel targets (5 ms, 15 ms); the limit is 150 ms of the link's rate, at least 1000 packets |
 | fq_codel | kernel defaults, target 5 ms |
 
 ECN is off.

@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -45,13 +46,15 @@ class CampaignError(Exception):
 @dataclass(frozen=True)
 class Plan:
     """One run. expect: the planned events ({event, what, start_s, end_s, expect: clients that should be congested}).
-    files: {name: text} put beside the recording, for example who shares which link"""
+    files: {name: text} put beside the recording, for example who shares which link.
+    disturb: called with the container's name during the first recording only, to break it on purpose (experiments/audit.py)"""
     name: str
     topology: dict
     scenario: dict
     expect: list[dict] = field(default_factory=list)
     info: dict = field(default_factory=dict)
     files: dict[str, str] = field(default_factory=dict)
+    disturb: Callable[[str], None] | None = None
 
 
 def run_once(runs_dir: Path, name: str, topology: Path, scenario: Path) -> bool:
@@ -124,6 +127,7 @@ class Campaign:
 
     def __init__(self, folder: Path, plans: list[Plan], suite: str = ""):
         self.folder, self.plans = Path(folder), plans
+        self.disturbed: set[str] = set()
         names = [p.name for p in plans]
         if twice := sorted({n for n in names if names.count(n) > 1}):
             raise CampaignError(f"run names used twice: {', '.join(twice)}")
@@ -221,6 +225,9 @@ class Campaign:
         return 1 if failed else 0
 
     def _attempt(self, plan: Plan, topology: Path, scenario: Path) -> bool:
+        if plan.disturb and plan.name not in self.disturbed:
+            self.disturbed.add(plan.name)
+            threading.Thread(target=plan.disturb, args=(f"quiclab-{plan.name}",), daemon=True).start()
         ok = run_once(self.folder, plan.name, topology, scenario)
         if ok:
             for name, text in plan.files.items():

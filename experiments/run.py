@@ -36,6 +36,8 @@ from quiclab.runtime import run_finished  # noqa: E402
 # name -> (file, arguments of its plans(), what it is)
 SUITES = {
     "pilot": ("experiments/pilot.py", {}, "the congestion ground truth: 9 runs, one tree, 6 controllers and queues"),
+    "audit-quick": ("experiments/audit.py", {"quick": True}, "one run of each kind of the audit, about 20 minutes"),
+    "audit": ("experiments/audit.py", {}, "runs with a known right answer, to check the whole pipeline; --repeat 3 for a night"),
     "hayes-2020": ("evaluation/baselines/hayes-2020/scenarios.py", {}, "the testbed cases of Hayes et al. 2020: 6 runs of 400 s"),
     "hayes-2020-smoke": ("evaluation/baselines/hayes-2020/scenarios.py", {"smoke": True}, "the same for 40 s, a wiring check"),
     "flowbot-2023": ("evaluation/baselines/flowbot-2023/mininet.py", {}, "the scenarios of FlowBot that fit the testbed"),

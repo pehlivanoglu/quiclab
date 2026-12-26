@@ -229,20 +229,29 @@ Good to know:
 - Recordings from before 26 December have no network settings and no code version. They count as sound when nothing else is wrong, with a note
 - [ ] The viewer and the evaluation do not read simulation runs (simulation step, user 2026-12-26)
 
-## Test night
+## Audit runs (the test night)
 
-Test night, after all steps are finished (user, 2026-12-25): special scenarios whose right answer is known, the user starts them, then we check every step with them. About 40 runs, 1.5 hours at the pilot's speed.
+Runs whose right answer is known before they start, to check everything done under "clean" and "fix", the runner included (user, 2026-12-26). The user starts them, then every step is checked with them. They are no results for the paper. Suite: `experiments/audit.py`; the plans are tested with a separate calculation in `tests/unit/test_audit.py`.
 
-| Scenario | Checks | Right answer |
-|---|---|---|
-| Empty network, 4 CCAs, long | CCA slowing down by itself, false alarms | no congestion at all |
-| Path delay +30, +70, +150 ms for 3 s, nothing else | label and its timing | clear, ambiguous, congested for exactly that time |
-| Load 90, 100, 110, 120, 130 % | from which load on there is congestion | none at 90 %, all at 130 % |
-| Only random loss, only jitter, 4 CCAs | share of the CCA, label, detector | no network congestion |
-| Same scenario, 4 CCAs, 3 seeds | how much results change by chance | similar results |
-| Events 10 s apart | the spacing rule | every congestion ends before the next event |
-| Two bottlenecks at the same moment; one shared by all | grouping | two groups; one group |
-| A client killed, the server stopped for 1 s | health check | reported as a fault |
+1. `run.py start audit-quick`: one run of each main kind, 10 runs, about 20 minutes. Checked before the night starts
+2. `run.py start audit --repeat 3`: 169 runs, about 8 h 05 min
+
+| Kind | What happens | Checks | Right answer |
+|---|---|---|---|
+| calm | Nothing, 240 s, 4 CCAs | CCA slowing down by itself, false alarms | no congestion |
+| delay | Path delay +30 to +200 ms for 3 s, 0.6 s, 0.1 s | the label's limits and its timing | clear below 50, ambiguous to 100, congested above; 0.1 s is too short |
+| load | Two leaves at 80-150 % | from which load on there is congestion | none up to 90 %, all from 120 % on; 100 and 110 % are open |
+| noise | Only loss (0.1, 1 %) or jitter (10 ms) | cause of a label, detector | nothing caused by the network |
+| group | One, two, three links at once, shifted, one for 35 s; 5 queues, also with TCP and with keyframes at different moments | links, groups, grouping scores | the clients behind each link |
+| churn | Clients leave, join, pause during congestion | labels and groups with changing clients | as planned |
+| fast | A leaf of 400 Mb/s: 64 TCP flows, then UDP at 120 %; 5 queues, CoDel and PIE also with the old limit of 1000 packets | the queue limit on fast links | CoDel and PIE not full with TCP; with the old limit they are |
+| traffic | Every kind of background traffic, a queue swap | sending and recording it | all of it is sent |
+| long | 600 s | drift, missing data | as planned |
+| fault | Client killed, server stopped 1 s, tracer killed, traffic killed, in the first recording only | health check, second recording | first faulty, second sound |
+| others | Hayes smoke runs, 6 FlowBot plans (37-168 clients) | other topologies, many clients | recorded and evaluated |
+
+- [ ] Quick audit run and checked
+- [ ] Night run and checked
 
 ## Notes for later steps
 

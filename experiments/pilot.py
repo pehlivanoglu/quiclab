@@ -65,8 +65,12 @@ def queue(run: Run, mbps: float) -> dict:
     if run.aqm == "red":         # thresholds 15 / 45 ms, limit 150 ms, as in experiments/k8/parts.py
         return {"aqm": "red", "queue_limit_packets": packets(mbps, 150), "ecn": False,
                 "red_min_bytes": round(mbps * 1e6 / 8 * 0.015), "red_max_bytes": round(mbps * 1e6 / 8 * 0.045)}
-    return ({"aqm": "pfifo", "queue_limit_packets": packets(mbps, PFIFO_MS)} if run.aqm == "pfifo"
-            else {"aqm": run.aqm, "queue_limit_packets": 1000, "ecn": False})
+    if run.aqm == "pfifo":
+        return {"aqm": "pfifo", "queue_limit_packets": packets(mbps, PFIFO_MS)}
+    if run.aqm == "fq_codel":
+        return {"aqm": "fq_codel", "ecn": False}                # the kernel's limit, 10240 packets
+    # CoDel, PIE: the kernel's 1000 packets are only 30 ms at 400 Mb/s; the queue was then full before the AQM could act
+    return {"aqm": run.aqm, "queue_limit_packets": max(1000, packets(mbps, 150)), "ecn": False}
 
 
 def cross(clients, capacity: float, load: float) -> float:

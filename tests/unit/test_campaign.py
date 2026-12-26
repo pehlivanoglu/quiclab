@@ -74,6 +74,20 @@ def test_a_bad_recording_is_made_once_more_and_kept_aside(tmp_path, pretend):
     assert Q.Campaign(tmp_path / "c", [plan("x"), plan("y"), plan("z")]).run() == 0 and pretend.calls[-1] == "y"
 
 
+def test_a_run_is_disturbed_in_its_first_recording_only(tmp_path, pretend):
+    import threading
+    from dataclasses import replace
+    seen, called = [], threading.Event()
+
+    def disturb(container):
+        seen.append(container)
+        called.set()
+    pretend.script = ["bad", "ok"]
+    assert Q.Campaign(tmp_path / "c", [replace(plan("x"), disturb=disturb)]).run() == 0 and called.wait(5)
+    assert seen == ["quiclab-x"] and pretend.calls == ["x", "x"]
+    assert "disturb" not in (tmp_path / "c" / "_gen" / "x-plan.json").read_text()
+
+
 def test_three_bad_ones_in_a_row_stop_it(tmp_path, pretend):
     pretend.script = ["bad", "ok", "crash", "bad", "bad", "bad"]
     assert Q.Campaign(tmp_path / "c", [plan(x) for x in "wxyz"]).run() == 6 and pretend.calls == ["w", "w", "x", "x", "y", "y"]
