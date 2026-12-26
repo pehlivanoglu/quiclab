@@ -78,7 +78,7 @@ def make(run, holes=(), lost=0, reasons=""):
     write("router-trace/interfaces.csv", "router,iface", [("r", "r-eth1")])
     write("router-trace/r-eth1-packets.csv", "kind", [])
     write("truth/congestion.csv", "client_id,t_onset,t_end", [("a1", 10.5, 12)])
-    write("truth/congestion-clients.csv", "client_id,status,congested_s", [("a1", "labelled", 1.5), ("a2", "labelled", 0)])
+    write("truth/congestion-clients.csv", "client_id,status,normal_ms,congested_s", [("a1", "labelled", 3, 1.5), ("a2", "labelled", 2, 0)])
     (run / "code.json").write_text('{"commit": "abc", "changed": []}')
     edges = edge_interfaces(load_topology(run / "topology.yaml"))
     (run / "qdiscs.txt").write_text("".join(f"== {n} {i}\n{TC.get((n, p), 'qdisc noqueue 0: root refcnt 2')}\n"
@@ -163,9 +163,20 @@ def test_warnings(tmp_path):
                                                                          "not congested at 30-40 s as planned: a1"]
     (run / "code.json").write_text('{"commit": "abc", "changed": ["x.py"]}')
     (run / "truth" / "congestion-clients.csv").write_text(
-        "client_id,status,congested_s\na1,no baseline,0\nctrl,labelled,0.2\na2,labelled,0\n")
-    assert R.warnings(run) == ["made with 1 uncommitted file(s)", "a1: no baseline", "ctrl shares no bottleneck but was congested for 0.2 s"]
+        "client_id,status,normal_ms,congested_s\na1,normal unknown,,\na2,labelled,51,0\n")
+    out = R.warnings(run, [(11, 20, ["a1"])])
+    assert out[:2] == ["made with 1 uncommitted file(s)", "a1: normal unknown"] and "a2: normal latency 51 ms on a path of 0 ms" in out[2]
+    assert out[3:] == ["still congested from before when the event at 11 s starts: a1"]
     assert R.fault(run) == ""                    # none of it makes the recording bad
+
+
+def test_the_control_client_should_never_be_congested(tmp_path):
+    run = tmp_path / "r"
+    make(run)
+    for name in ("topology.yaml", "truth/congestion-clients.csv"):
+        (run / name).write_text((run / name).read_text().replace("a1", "ctrl"))
+    (run / "scenario.yaml").write_text((run / "scenario.yaml").read_text().replace("a1", "ctrl"))
+    assert R.warnings(run) == ["ctrl shares no bottleneck but was congested for 1.5 s"]
 
 
 def test_the_code_version_names_the_commit_and_the_programs():

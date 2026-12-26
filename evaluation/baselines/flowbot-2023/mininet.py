@@ -6,7 +6,6 @@ import csv
 from collections import deque
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -17,6 +16,7 @@ from scenarios import catalog, generate
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parents[2]
 sys.path.insert(0, str(ROOT))
+from quiclab.campaign import record, run_once
 from quiclab.exceptions import OrchestratorError
 from quiclab.config.schema import load_topology
 from quiclab.config.scenario import load_scenario
@@ -200,25 +200,16 @@ def main():
     if args.action == "run":
         runs = ROOT / ".runs" / "flowbot-2023"
         run_id = folder.name + "-mininet"
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "quiclab",
-                "--runs-dir",
-                str(runs),
-                "run",
-                "-c",
-                folder / "topology.yaml",
-                "-s",
-                folder / "scenario.yaml",
-                "--run-id",
-                run_id,
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        shutil.copyfile(folder / "membership.csv", runs / run_id / "membership.csv")
+
+        def attempt():
+            done = run_once(runs, run_id, folder / "topology.yaml", folder / "scenario.yaml")
+            if (runs / run_id).is_dir():
+                shutil.copyfile(folder / "membership.csv", runs / run_id / "membership.csv")
+            return done
+
+        fault = record(attempt, runs / run_id)[-1]
+        if fault:
+            sys.exit(f"{run_id}: {fault}")
         print(runs / run_id)
     else:
         print(folder)

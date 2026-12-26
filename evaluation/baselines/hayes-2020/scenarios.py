@@ -29,6 +29,8 @@ import yaml
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parents[2]
+sys.path.insert(0, str(ROOT))
+from quiclab.campaign import record, run_once  # noqa: E402
 
 PREFIX = "Hayes-2020-"
 DURATION_S = 400            # Fig. 2 shows t = 50 .. 400 s
@@ -160,20 +162,25 @@ def main() -> None:
         p.error("run / smoke need a case")
     for name in [a.name] if a.name else names:
         folder = write(name[len(PREFIX):], a.seed, a.action == "smoke")
-        cmd = [sys.executable, "-m", "quiclab", "--runs-dir", str(ROOT / ".runs" / "hayes-2020"),
-               "validate" if a.action == "validate" else "run",
-               "-c", str(folder / "topology.yaml"), "-s", str(folder / "scenario.yaml")]
+        topology, scenario = folder / "topology.yaml", folder / "scenario.yaml"
         if a.action == "validate":
-            subprocess.run(cmd, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([sys.executable, "-m", "quiclab", "validate", "-c", str(topology), "-s", str(scenario)],
+                           cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
             print("valid", folder.relative_to(BASE))
             continue
         run_id = f"{folder.parent.name}-s{a.seed}-{uuid.uuid4().hex[:8]}"
-        try:
-            subprocess.run([*cmd, "--run-id", run_id], cwd=ROOT, check=True)
-        finally:
-            run_dir = ROOT / ".runs" / "hayes-2020" / run_id
+        run_dir = ROOT / ".runs" / "hayes-2020" / run_id
+
+        def attempt() -> bool:
+            done = run_once(run_dir.parent, run_id, topology, scenario)
             if run_dir.is_dir():
                 (run_dir / "membership.yaml").write_text((folder / "membership.yaml").read_text())
+            return done
+
+        fault = record(attempt, run_dir)[-1]
+        if fault:
+            sys.exit(f"{run_id}: {fault}")
+        print(run_dir)
 
 
 if __name__ == "__main__":

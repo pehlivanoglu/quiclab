@@ -30,6 +30,7 @@ LINK_OK_SHARE = 0.95 # of the 20 ms windows of a busy link within 5 % of its rat
 RATE_SHARE = 0.1     # the mean video rate may differ this much from the plan [0.04]
 CLOCK_US = 1000      # the wall clock against the monotonic clock over a run [8 us]
 SETTLE_S = 5.0       # a frame sent this long before its client's end must have arrived or been cancelled
+NORMAL_MS = 50       # a client's normal latency above its path's planned delay [0-24]
 CPU_IDLE = 0.1       # of the host, in its busiest second [0.67]
 SENDER_LOGS = ("frames", "drops", "cc", "acks", "applimited", "pkts", "pktacks")
 
@@ -251,6 +252,13 @@ def warnings(run_dir: Path, expect=()) -> list[str]:
     """What to look at in a sound run. Never a reason to record it again: that would pick the results.
     expect: (start s, end s, clients that should be congested) of the planned events"""
     run = Path(run_dir)
+    from .orchestrator.mininet_backend import _path_hops
+    topology = load_topology(run / "topology.yaml")
+    scenario = load_scenario(run / "scenario.yaml", topology)
+    delay = {}                                       # of every link direction (ms)
+    for link in topology.links:
+        there, back = scenario.initial_link(link.from_, link.to)
+        delay[link.from_, link.to], delay[link.to, link.from_] = there.delay_ms or 0, back.delay_ms or 0
     out = []
     code = json.loads((run / "code.json").read_text())
     if code["changed"]:
@@ -259,7 +267,12 @@ def warnings(run_dir: Path, expect=()) -> list[str]:
         for r in csv.DictReader(f):
             if r["status"] != "labelled":
                 out.append(f"{r['client_id']}: {r['status']}")
-            elif r["client_id"].endswith("ctrl") and float(r["congested_s"]) > 0:
+                continue
+            path = sum(delay[hop] for hop in _path_hops(topology, topology.subscribers[r["client_id"]].connects_to, r["client_id"]))
+            if float(r["normal_ms"]) > path + NORMAL_MS:
+                out.append(f"{r['client_id']}: normal latency {float(r['normal_ms']):.0f} ms on a path of {path:g} ms; "
+                           "congested most of the time? Then its labels miss congestion")
+            if r["client_id"].endswith("ctrl") and float(r["congested_s"]) > 0:
                 out.append(f"{r['client_id']} shares no bottleneck but was congested for {r['congested_s']} s")
     with (run / "truth" / "congestion.csv").open() as f:
         episodes = [(r["client_id"], float(r["t_onset"]), float(r["t_end"])) for r in csv.DictReader(f)]
@@ -267,4 +280,7 @@ def warnings(run_dir: Path, expect=()) -> list[str]:
         calm = sorted(set(clients) - {c for c, on, off in episodes if on < b + 1 and off > a})
         if calm:
             out.append(f"not congested at {a:g}-{b:g} s as planned: {', '.join(calm)}")
+        still = sorted({c for c, on, off in episodes if on < a < off})
+        if still:
+            out.append(f"still congested from before when the event at {a:g} s starts: {', '.join(still)}")
     return out

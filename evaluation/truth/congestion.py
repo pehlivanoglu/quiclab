@@ -46,6 +46,7 @@ class Session:
     recv: np.ndarray
     end: float                       # the client left, or the run ended
     pauses: list[tuple[float, float]]
+    index: np.ndarray | None = None  # the frames' numbers
 
 
 # ---------------------------------------------------------------- the rules (section 4)
@@ -70,7 +71,7 @@ def normal_of(s: Session, p: Params) -> float | None:
 
 
 def label(s: Session, normal: float, p: Params) -> tuple[list[dict], list[tuple[float, float, str]]]:
-    """4.4-4.9: (episodes, timeline)"""
+    """4.4-4.9: (episodes, timeline). The late frames of an episode are given as positions in the session (`late`)."""
     if not len(s.send):
         return [], []
     latency = s.recv - s.send
@@ -85,16 +86,20 @@ def label(s: Session, normal: float, p: Params) -> tuple[list[dict], list[tuple[
             continue
         back = next((c for c, _ in clears if c > first), None)
         after = len(s.send) if back is None else back
+        rise = first                                         # 4.6: the first frame of the stretch without a clear one
+        while rise and state[rise - 1] != CLEAR:
+            rise -= 1
         inc, lat = increase[first:after], latency[first:after]
         late = state[first:after] == LATE
         t_on, t_end = min(k[first], s.end), min(s.end if back is None else k[back], s.end)
+        t_rise = min(max(s.send[rise] + normal + p.clear_ms / 1000, episodes[-1]["t_end"] if episodes else 0.0), t_on)
         episodes.append({
-            "t_onset": t_on, "t_end": t_end, "normal_ms": normal * 1000,
+            "t_rise": float(t_rise), "t_onset": t_on, "t_end": t_end, "normal_ms": normal * 1000,
             "max_increase_ms": float(inc[np.isfinite(inc)].max()) if np.isfinite(inc).any() else math.nan,
             "late_frames": int(late.sum()), "missing_frames": int(np.isinf(lat).sum()),
             "miss": int((lat * 1000 > p.deadline_ms).any()),
             "server_pause": int(any(a < t_end and b > t_on for a, b in s.pauses)),
-            "open_at_end": int(back is None)})
+            "open_at_end": int(back is None), "late": first + np.flatnonzero(late)})
 
     # 4.8: congested over ambiguous over clear, painted between all the instants where a label can change
     start = float(s.send[0])
@@ -169,13 +174,13 @@ def load(run: Path, p: Params) -> dict[str, Session]:
         pauses = [(max(a, begin), min(b, stop)) for a, b in _pauses(index, send, stream_start + sub.phase_ms / 1000, pub.fps)
                   if a < stop and b > begin]
         keep = (send >= begin) & (send <= stop) & (np.isfinite(recv) | was_dropped | (send < stop - p.tail_s))                # 4.1
-        out[sid] = Session(send[keep], recv[keep], stop, pauses)
+        out[sid] = Session(send[keep], recv[keep], stop, pauses, index[keep].astype(int))
     return out
 
 
 # ---------------------------------------------------------------- output (section 5)
 
-EPISODE = ("run_id", "client_id", "t_onset", "t_end", "normal_ms", "max_increase_ms", "late_frames", "missing_frames",
+EPISODE = ("run_id", "client_id", "t_rise", "t_onset", "t_end", "normal_ms", "max_increase_ms", "late_frames", "missing_frames",
            "miss", "server_pause", "open_at_end")
 CLIENT = ("run_id", "client_id", "status", "normal_ms", "frames", "missing_frames", "congested_s", "ambiguous_s", "clear_s")
 
@@ -194,7 +199,7 @@ def compute(run: Path, p: Params = Params()) -> tuple[list[dict], list[dict], li
             total = dict.fromkeys(("congested", "ambiguous", "clear"), 0.0)
             found, spans = label(s, normal, p)
             episodes += [{"run_id": run.name, "client_id": sid,
-                          **{key: round(v, 6 if key.startswith("t_") else 3) if isinstance(v, float) else v for key, v in e.items()}}
+                          **{key: round(v, 6 if key.startswith("t_") else 3) if isinstance(v, float) else v for key, v in e.items() if key in EPISODE}}
                          for e in found]
             for a, b, word in spans:
                 total[word] += b - a

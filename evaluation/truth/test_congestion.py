@@ -31,7 +31,7 @@ def episodes(s, p=P):
 def test_the_example_of_the_spec():
     e, = episodes(video(changes=[(10, 12, 0.180), (12, 30, 0.070)]))
     assert e["normal_ms"] == pytest.approx(50) and e["max_increase_ms"] == pytest.approx(130)
-    assert e["t_onset"] == pytest.approx(10.150)
+    assert e["t_onset"] == pytest.approx(10.150) and e["t_rise"] == pytest.approx(10.100)
     assert e["t_end"] == pytest.approx(12 - DT + 0.150)      # the last late frame is decided after the first clear one arrives
     assert (e["late_frames"], e["missing_frames"], e["miss"], e["open_at_end"]) == (60, 0, 0, 0)
 
@@ -54,6 +54,13 @@ def test_one_clear_frame_neither_starts_nor_ends_an_episode():
 def test_between_the_two_limits_an_episode_goes_on():
     e, = episodes(video(changes=[(10, 11, 0.180), (11, 15, 0.120)]))
     assert e["t_end"] == pytest.approx(15 - DT + 0.120) and e["late_frames"] == 30
+
+
+def test_the_rise_starts_with_the_first_frame_that_is_not_clear():
+    e, = episodes(video(changes=[(9, 9 + DT, 0.180), (9.5, 10, 0.120), (10, 11, 0.180)]))        # the late frame at 9 s stands alone
+    assert e["t_rise"] == pytest.approx(9.6) and e["t_onset"] == pytest.approx(10.150)
+    a, b = episodes(video(changes=[(10, 11, 0.180), (11, 11 + 6 * DT, 0.050), (11 + 6 * DT, 12, 0.180)]))
+    assert a["t_end"] <= b["t_rise"] < b["t_onset"]
 
 
 def test_limits_are_100_and_50_ms():

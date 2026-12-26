@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -32,9 +31,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from quiclab import recording  # noqa: E402
+from quiclab.campaign import record, run_once  # noqa: E402
 from quiclab.config.scenario import load_scenario  # noqa: E402
 from quiclab.config.schema import load_topology  # noqa: E402
-from quiclab.runtime import remove_partial_run, run_finished  # noqa: E402
+from quiclab.runtime import run_finished  # noqa: E402
 
 RATE = {"a1": 6000, "a2": 2500, "a3": 4000, "a4": 8000, "b1": 2500, "b2": 6000, "ctrl": 4000}      # kb/s
 LATER = "b3"                                 # churn runs only: b1 leaves, and this new client with b1's rate and path joins
@@ -198,21 +198,16 @@ def main() -> int:
         if shutil.disk_usage(ROOT).free < 20e9:
             print("STOP: less than 20 GB free")
             return 1
-        remove_partial_run(run_dir)
         print(f"== {i}/{len(plans)} {name}", flush=True)
         t0 = time.monotonic()
-        code = subprocess.run([sys.executable, "-m", "quiclab", "--runs-dir", str(campaign), "run", "-c", str(topology),
-                               "-s", str(scenario), "--run-id", name], cwd=ROOT).returncode
-        why = f"exit code {code}" if code else recording.fault(run_dir)
+        events = json.loads((campaign / "_gen" / f"{name}-plan.json").read_text())["events"]
+        why = record(lambda: run_once(campaign, name, topology, scenario), run_dir,
+                     [(e["start_s"], e["end_s"], e["expect"]) for e in events])[-1]
         if why:
             bad.append(name)
         print(f"== {name}: {why or 'recording ok'} ({time.monotonic() - t0:.0f} s)", flush=True)
-        if not why:
-            events = json.loads((campaign / "_gen" / f"{name}-plan.json").read_text())["events"]
-            for w in recording.warnings(run_dir, [(e["start_s"], e["end_s"], e["expect"]) for e in events]):
-                print(f"   look at: {w}", flush=True)
-        if code and i == 1:
-            print("STOP: the first run failed")
+        if why and i == 1:
+            print("STOP: the first run has no sound recording")
             return 1
     print(f"PILOT DONE: {len(plans) - len(bad)}/{len(plans)} ok" + (f", check {', '.join(bad)}" if bad else ""), flush=True)
     return 1 if bad else 0

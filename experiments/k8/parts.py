@@ -423,17 +423,14 @@ def cpu_governor() -> list[str]:
 
 def run_one(p: Planned, kdir: Path) -> bool:
     """Record p with quiclab; its plan and planned windows go into the run folder."""
-    from quiclab.runtime import remove_partial_run, run_finished
+    from quiclab.campaign import run_once
+    from quiclab.runtime import run_finished
     run_dir = kdir / p.name
     if run_finished(run_dir):
         return True
-    remove_partial_run(run_dir)
     print(f"== {p.name} ({p.duration:.0f} s)", flush=True)
-    status = subprocess.run([sys.executable, "-m", "quiclab", "--runs-dir", str(kdir), "run", "-c", str(p.topology),
-                             "-s", str(p.scenario), "--run-id", p.name], cwd=ROOT,
-                            env={**os.environ, "QUICLAB_GTQ_LOGGING": "1"})
-    if status.returncode != 0:
-        print(f"!! {p.name} failed ({status.returncode})", flush=True)
+    if not run_once(kdir, p.name, p.topology, p.scenario):
+        print(f"!! {p.name} failed", flush=True)
         return False
     shutil.copy(kdir / "_gen" / f"{p.name}-windows.json", run_dir / "windows.json")
     shutil.copy(kdir / "_gen" / f"{p.name}-plan.json", run_dir / "v3-plan.json")   # the name the simulator reads

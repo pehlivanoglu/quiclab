@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
-import itertools
 import json
 import math
 import random
@@ -43,7 +42,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import parts as P  # noqa: E402
 from parts import CTRL_KBPS, GAP_S, TAIL_S, U3, WARMUP_S, wire  # noqa: E402
-from quiclab import ram_files, recording  # noqa: E402
+from quiclab import campaign, ram_files  # noqa: E402
 
 MATRIX_CSV = Path(__file__).resolve().parent / "experiment-matrix-runs.csv"
 
@@ -99,7 +98,7 @@ JOIN_U = (1.05, 1.15)                    # (S) v4 H-JOIN
 REPS = 2                                 # (S, user 2026-12-21) seeds per campaign run
 REP_SEED_STEP = 10000                    # (T) seed of repetition k = design seed + STEP (k - 1); no overlap
 DISK_WARN_GB, DISK_STOP_GB = 50.0, 20.0     # (S, user rules) warn; never start a run below
-ATTEMPTS, STOP_AFTER = 2, 3               # recordings per run; bad recordings in a row that stop the campaign
+STOP_AFTER = 3                            # bad recordings in a row that stop the campaign
 MEMORY_WAIT_S = 1800                     # wait this long for ram_files.MIN_AVAILABLE_GB before a run, then stop
 
 
@@ -498,23 +497,10 @@ def summary(plans: list[P.Planned]) -> str:
 
 
 def record(p, kdir: Path) -> list[str]:
-    """Run p until its recording is sound, ATTEMPTS times at most; return the fault of each attempt ("" = sound).
-    A faulty recording moves to <campaign>-failed_runs, so the campaign folder holds sound ones only and a later
-    resume records the run again. Nothing is deleted."""
-    faults = []
-    for _ in range(ATTEMPTS):
-        if not P.run_one(p, kdir):
-            faults.append("the run did not finish")
-            continue
-        faults.append(recording.fault(kdir / p.name))
-        if not faults[-1]:
-            break
-        bad = kdir.with_name(f"{kdir.name}-failed_runs")
-        bad.mkdir(exist_ok=True)
-        dst = next(d for i in itertools.count(1) if not (d := bad / f"{p.name}__bad{i}").exists())
-        (kdir / p.name).rename(dst)
-        print(f"!! {p.name}: BAD RECORDING: {faults[-1]} -> {dst}", flush=True)
-    return faults
+    """Run p until its recording is sound (quiclab/campaign.py); return the fault of each attempt ("" = sound)."""
+    windows = kdir / "_gen" / f"{p.name}-windows.json"
+    expect = [(w["start"], w["end"], w["expected"]) for w in json.loads(windows.read_text())] if windows.exists() else []
+    return campaign.record(lambda: P.run_one(p, kdir), kdir / p.name, expect)
 
 
 def wait_for_memory() -> bool:
