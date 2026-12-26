@@ -53,3 +53,12 @@ def test_two_queues_give_two_groups(tmp_path):
     rows = list(csv.DictReader(F.write(tmp_path).open()))
     last = {r["client"]: r["label"] for r in rows if r["t_s"] == rows[-1]["t_s"]}
     assert last["a1"] == last["a2"] != last["b1"] == last["b2"]
+
+
+def test_clients_of_several_servers_are_read_together(tmp_path):
+    (tmp_path / "events.csv").write_text("event,applied_mono_ns,applied_s\nepoch,1000000000,0\n")
+    for server, client in (("p1", "b"), ("p2", "a")):
+        (tmp_path / "publishers" / server).mkdir(parents=True)
+        (tmp_path / "publishers" / server / f"{client}-acks.csv").write_text("mono_us,sent_mono_us,owd_us\n2000000,1900000,50000\n")
+    data, _ = F.load(tmp_path)
+    assert list(data) == ["a", "b"] and data["a"][0][0] == pytest.approx(0.9)

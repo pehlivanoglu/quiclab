@@ -159,10 +159,8 @@ def load(rd: Path):
     ev = _csv(evf, ["event", "applied_mono_ns", "applied_s"]).head(1)
     assert ev.event[0] == "epoch", f"{rd}: events.csv must start with epoch"
     epoch = int(ev.applied_mono_ns[0]) - round(float(ev.applied_s[0]) * 1e9)
-    pubs = [p for p in (rd / "publishers").iterdir() if p.is_dir()]
-    assert len(pubs) == 1, f"{rd}: {len(pubs)} publishers (inverted-Y needs one)"
     data = {}
-    for f in sorted(pubs[0].glob("*-acks.csv*")):
+    for f in sorted((rd / "publishers").glob("*/*-acks.csv*"), key=lambda f: f.name):   # with several servers, all clients together
         a = _csv(f, ["mono_us", "sent_mono_us", "owd_us"]).dropna()
         a = a[(a.owd_us > 0) & (a.sent_mono_us > 0)].drop_duplicates("sent_mono_us")
         s = (a.sent_mono_us.to_numpy(float) * 1000 - epoch) / 1e9

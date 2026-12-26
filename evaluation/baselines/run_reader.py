@@ -31,10 +31,14 @@ class Run:
     def span(self, times: dict[str, tuple[float, float]]) -> tuple[float, float]:
         """The time the methods run over. times: first and last measurement of every client. From when all clients that are
         there from the beginning have data, until the first of those that stay to the end has none left. A client that
-        joins later or leaves earlier takes part from its own first to its own last measurement."""
+        joins later or leaves earlier takes part from its own first to its own last measurement. When every client joins
+        later (FlowBot's scenarios), it starts with the first of them; when every client leaves earlier, it ends with the
+        last of them."""
         moves = {(e["type"], e["subscriber"]) for e in self.scenario.get("events") or [] if e["type"] in ("join", "leave")}
-        return (max(a for sid, (a, _) in times.items() if ("join", sid) not in moves),
-                min(b for sid, (_, b) in times.items() if ("leave", sid) not in moves))
+        starts = [a for sid, (a, _) in times.items() if ("join", sid) not in moves]
+        ends = [b for sid, (_, b) in times.items() if ("leave", sid) not in moves]
+        return (max(starts) if starts else min(a for a, _ in times.values()),
+                min(ends) if ends else max(b for _, b in times.values()))
 
     def sender_file(self, sid: str, suffix: str) -> Path:
         server = self.topology["subscribers"][sid]["connects_to"]
