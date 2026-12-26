@@ -75,11 +75,13 @@ The user wants these in the paper. Measured on pilot `.runs/2026-12-25_2249_gt-p
 - What changes is the number of short episodes, not which events are found or how much time is congested.
 - The two pairs not labelled: fq_codel, 2.5 Mb/s clients; 90 % of their frames were less than 60 ms late, so nothing was there to label.
 
-**2. Random loss alone gives no label.** ctrl shares no bottleneck. With 1 % random loss 14.5 % of its frames were more than 100 ms late (a resend costs a round trip), but it had no episode: late frames stand alone, and an episode needs 200 ms of them in a row. This holds for BBRv2 on a 170 ms round trip. It does not hold for the clients behind a bottleneck in the same run, where BBRv2 lowered its rate after loss (open question, see `repo-clean-fix.md`).
+**2. Random loss alone rarely gives a label, and it depends on the congestion control.** ctrl shares no bottleneck. In the pilot (BBRv2, 1 % loss, 170 ms round trip) 14.5 % of its frames were more than 100 ms late, but it had no episode: late frames stand alone, and an episode needs 200 ms of them in a row. The audit runs of 2026-12-26 correct this: with 1 % loss ctrl was labelled 13 times with BBRv2 and 9 times with CUBIC, never with BBRv3 and Copa. The network is empty there; the sender slows down by itself.
 
 **3. The label can be recomputed.** A separate program written from the text of the spec gives the same 179 episodes for 65 clients, within 1 us.
 
 **4. Timing.** Median time after the start of an overload event: latency starts to rise 0.14 s, label 0.44 s (90th percentile 0.72 and 0.89 s). An alarm in between is early, not false.
+
+**5. Keyframes at the same moment cause most false alarms of GCC.** Audit runs: when the keyframes of the clients are shifted, the false alarms per hour of clear time fall from 819 to 3 (BBRv2), 809 to 0 (BBRv3), 132 to 0 (Copa) and 96 to 0 (CUBIC).
 
 ### To disclose in the paper
 

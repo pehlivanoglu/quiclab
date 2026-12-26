@@ -9,7 +9,7 @@ The methods and scenarios of other papers. Code stays in `evaluation/baselines/<
 | `evaluation/baselines/papersim/` | the QUIC simulation both use |
 | `evaluation/baselines/run_reader.py` | reads a recorded run for the methods |
 | `evaluation/baselines/sbd/` | the algorithms DCW, rmcatSBD (RFC 8382) and dcSBD; `sbdfix.py` = corrected versions |
-| `evaluation/baselines/flowmate/` | FlowMate (delay-correlation grouping); one publisher per run |
+| `evaluation/baselines/flowmate/` | FlowMate (delay-correlation grouping); clients of several servers are grouped together |
 
 The papers' own ground truths (gt-flowbot, gt-hayes) are described in [ground-truth-obsolete.md](ground-truth-obsolete.md); the code is in `evaluation/truth/`.
 

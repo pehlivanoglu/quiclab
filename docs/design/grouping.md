@@ -28,7 +28,7 @@ It follows from the cause of the frame (`cause.py`):
 |---|---|
 | drop | where its packets were dropped |
 | queue | where its last packet waited longest |
-| wait (the frame waited at the server because of the network) | where most of the client's packets on their way were dropped or waited more than 5 ms; if equal, the longer wait |
+| wait (the frame waited at the server because of the network) | the link of its path that was congested for the largest part of that wait |
 
 Rule 2 is applied to the whole part, not to each frame, since a check on the pilot: when a congestion ends, small queues of 5-9 ms at another link looked like a second congestion.
 

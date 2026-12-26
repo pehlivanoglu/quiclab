@@ -260,7 +260,26 @@ Runs whose right answer is known before they start, to check everything done und
   - All kinds of background traffic sent the planned amount
   - To look at with the night runs: in `delay-bbr2` 5 short episodes that the added delay does not explain, at clients with a short path; BBRv2 probably slows down when the delay rises. 4 of them are called `network`, although only the path delay changed (the keyframes of all clients make a short queue every second)
   - Known: FlowBot 60 Mb/s has no normal latency for any client, so the methods give no answer; FlowMate cannot read two servers (Hayes)
-- [ ] Night run and checked
+- [x] Night run `2026-12-26_0159_audit`: 169 runs in 7.5 h, 168 sound, all recorded with the same code. Checked:
+  - **Recomputed separately from the text of the specs, 0 differences:** labels of all 157 own runs (25,266 values), causes and links of 12 runs (5,545), detector, congestion and grouping scores of 10 runs (18,362)
+  - Runner: the 4 runs broken on purpose were reported, put aside and recorded again. 600 s runs: no drift, no missing data
+  - calm: no congestion in 4 x 240 s. delay: every expected congestion found, 0.14-0.15 s after the change. load: 80-90 % congests 0-14 % of the clients (RED up to 29 %), 100 % 30-80 %, 110 % 86-100 % (RED 57-100 %), from 120 % all (RED 81-95 %)
+  - group, churn, long: links and clients as planned, joins and pauses exact. Exceptions explained: 8 TCP flows under CoDel give only short congestion (24-67 % of the time); 3 small clients under fq_codel are congested although their average rate fits; RED misses small clients
+  - fast: with TCP the new queue limit is never reached; the old limit of 1000 was. traffic: all of it sent
+  - **Found: the cause `network` is given too easily.** In the runs without any network congestion (87 runs: noise, delay, calm, fault), 6.6 % of the congested time is called `network` and 20 % `recovering`; in single noise runs with little congestion it is more than half. The keyframes of all clients come at the same moment and make a short queue every second, and that is enough for the "waiting at the server" rule. Under PIE the opposite happens: with BBRv3 or CUBIC a planned overload is often called `recovering`
+  - **Corrected (approved by the user, 2026-12-26):** a frame that waited at the server is `network` when one link on its path was congested for at least half of that wait ([spec](design/ground-truth.md), section 6). The night was scored again; the labels did not change:
+    - no network congestion: `network` falls from 6.6 % to 1.0 % of the congested time, `recovering` from 20 % to 4.7 %
+    - time with exactly the planned groups, PIE: BBRv2 72 to 90 %, BBRv3 65 to 81 %, CUBIC 55 to 64 %
+    - **price:** with CUBIC more of a planned overload is called `recovering`: CoDel 5 to 14 %, RED 1 to 5 %. PIE with CUBIC stays the weakest (28 %)
+    - GCC finds 77 % of the network congestions (was 76 %; chance 18 %)
+    - groups on several links exactly right: FlowMate 61 %, DCW 45 %, RMCAT 25 %, Hayes 14 %, RFC 8382 and dcSBD 13 %; random groups 12 %
+    - a separate program finds the same causes and links in 12 runs
+  - **Found and corrected:** five grouping methods gave no answer on every FlowBot run, because all clients join during the run and the reader then had no start time
+  - **Found and corrected:** FlowMate refused runs with more than one server (all Hayes runs, some FlowBot runs)
+  - **Corrected (approved by the user, 2026-12-26):** two limits of the health check were too tight. A sending pause may now last 0.25 s (was 0.15; a Hayes run with 4 clients was rejected for 0.153). A frame that is still leaving in the last 5 s no longer counts as lost (FlowBot 60 Mb/s). The rejected Hayes run and the second FlowBot one are now sound; the 4 runs broken on purpose are still rejected. The first FlowBot one stays rejected: a client had no video in its first 5 s
+  - `test_old_frames_are_cancelled_on_a_narrow_lossy_link[cubic]` failed once while the machine was busy, then passed 29 times. The message was not seen; the likely reason is its 20 ms margin for scheduling
+  - The three seeds of a configuration are nearly the same
+- [x] Cause rule and health limits corrected, evaluation repeated
 
 ## Notes for later steps
 

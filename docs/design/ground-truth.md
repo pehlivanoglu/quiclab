@@ -126,7 +126,7 @@ A late frame is confirmed if one of these is true:
 
 - **Queue:** The total time its last-arriving packet waited in routers is at least half of the increase. Waiting time per packet = dequeue − enqueue − any delay deliberately added at that link.
 - **Drop:** One of its packets was dropped because a queue was full or by AQM. Deliberately injected loss does not count.
-- **Waiting at the server:** While the frame waited at the server, or before it was discarded there, at least a quarter of the other packets of the same client that were on their way waited more than 5 ms in a router or were dropped there. If the frame arrived, its server and router waiting time together must also be at least half of the increase.
+- **Waiting at the server:** One link on the client's path was congested for at least half of the time the frame waited at the server, or waited there before it was discarded. A link is congested while a packet, of any flow, that waits there for more than 5 ms in total is in its queue, and for 50 ms after a drop. If the frame arrived, its server and router waiting time together must also be at least half of the increase.
 
 An episode is confirmed if at least half of its late frames are confirmed. The 5 ms value is CoDel's target queueing delay ([RFC 8289](https://www.rfc-editor.org/rfc/rfc8289.txt)). "At least half" is a proposal and is also reported at 25% and 75%.
 
@@ -143,7 +143,7 @@ The same file set gives the cause over time, because one congestion can have sev
 
 Whether the last three count as congestion is still open; it depends on their share in the real runs.
 
-"A quarter" was chosen on the pilot after seeing results: with a single packet, the client's own keyframe is enough to blame the network; with half, real overload behind PIE is blamed on the CCA. Report the table for a tenth and a half too.
+"Half of the wait" and the 50 ms were chosen on the audit runs of 26 December 2026, after seeing results (approved by the user). The earlier rule asked for a quarter of the client's other packets; the short queue that the keyframes of all clients make every second was often enough for that. Report the table for a quarter and three quarters too. With fq_codel a link can be congested by others while the client's own queue is short, so there the rule can blame the network too easily.
 
 The stream ID shows which frame a packet belongs to. Runs with an invalid router trace are left out of this table but are still labelled. Episodes that pass through a router output without a trace are listed separately as "could not be checked".
 

@@ -23,7 +23,7 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
   | Client's own link below its video rate, 5 s | 525-1289 ms | only that client | single-client case |
   | 300 % load for 150 ms | 90-337 ms | 0.3-3 s; not with CUBIC and the 100 ms queue | borderline case |
 
-  Not tested: loads between 90 % and 130 %. Try 100 %, 110 % and 120 % before choosing the levels. Leave at least 10 s after an event: the longest episode went on for 9 s after it (CUBIC, 8 Mb/s client)
+  Loads in between, from the audit runs: 100 % congests 30-80 % of the clients behind the link, 110 % 86-100 % (RED 57-100 %), from 120 % all of them (RED 81-95 %). Leave at least 10 s after an event: the longest episode went on for 9 s after it (CUBIC, 8 Mb/s client)
 - [ ] New scenarios: no CUBIC with random loss, no Copa with jitter in the main campaign (user, 2026-12-25, after the pilot; both are congested all the time). K8 rows to change: CUBIC with loss L06 L07; Copa with jitter M008 M012 M026 M038 M040 M043 M053 M056 M062 M073 F08 F10 J03 L01 (A10 A12: ABR, not run)
 - [ ] New scenarios: the next event starts only when the congestion of the one before is over (user, 2026-12-25), and the run must not become much longer. In the second pilot, without p5 and p8, the congestion went on for up to 7.9 s after an event (CUBIC, 8 Mb/s client; Copa up to 3.2 s), so 10 s after an event is enough there. With events of 5 s that is one event per 15 s, about 6 in a run of 100 s. Shorter events save more time than shorter gaps. With CUBIC and RED, or BBRv2 with 1 % loss, no useful gap is long enough (up to 27 s). `recording.warnings` reports a client that is still congested when the next event starts
 - [ ] **Rule for new scenarios (user, 2026-12-26): links congested at the same moment must affect different clients.** No client may have two congested links on its path at once, for example its leaf link and the core. The grouping ground truth relies on it (`design/grouping.md`)
@@ -40,9 +40,24 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 - [ ] The simulation (`simulation/`) still has the old sender queue in front of QUIC. **Must be done, as the last step of the pipeline check (user, 2026-12-25).** Change it like the testbed (a frame waits at most 500 ms to leave, then it is cancelled), also pfifo 150 ms and the 20-50 ms background RTT, before the next simulation runs (the change makes new build ids)
 - [ ] Congestion truth, BBRv2: short episodes without congestion in the network. The sender cuts its window to about half (probably ProbeRTT), and a keyframe then waits in the sender; no loss, smoothed RTT below 1.2 x minimum. 14 of 43 episodes in the K8 `e-tcp` check run, 18 of 66 in `e-mix`, 9 of 75 in `e-hjoin`, 0 of 20 with CUBIC. The sender rule in section 1 is meant to solve this; check these counts again after it
 - [ ] FlowBot scenario capacity-60Mbps in the testbed: every bottleneck is overloaded from start to end, 25-26 of 37 clients have no normal latency (two runs), so the congestion truth cannot label them. Same problem as Hayes (section 1)
-- [ ] `flowmate.py` refuses a run with more than one server (Hayes)
 - [ ] Read them: health checks, no sending pauses, no lost trace events, new queue limit in place
 - [ ] Check the load of tcp and web events
+
+### Look at again when the real scenarios are scored (user, 2026-12-26)
+
+Seen in the audit runs:
+
+- [ ] Random loss: with 1 % loss BBRv2 and CUBIC slow down on an empty network too, and even ctrl gets labels (NOTES, insight 2). Check the labels of ctrl and the share of `slow sender` in every run with loss
+- [ ] False alarms of GCC: most come from the keyframes of all clients arriving at the same moment (NOTES, insight 5). Look at them apart, and compare with a few runs with shifted keyframes
+- [ ] Unstable test: `test_old_frames_are_cancelled_on_a_narrow_lossy_link[cubic]` failed once on a busy machine and passed 29 times. If it fails again, write down the message; it may be its 20 ms margin, or a frame that really waited too long. In the real runs, check that no frame starts later than 500 ms
+
+### The cause rule `network` (agreed with the user, 2026-12-26)
+
+The rule stays as it is (`design/ground-truth.md`, section 6). It is a good estimate, not a proof: its values were chosen on the audit runs.
+
+- [ ] New scenarios: add a few runs with a known answer (noise without congestion, planned overload), to test the rule on data it was not chosen on
+- [ ] Report the results with 25 % and 75 % beside 50 %
+- [ ] Show apart: CUBIC behind PIE, RED and CoDel (the queue is short while CUBIC is still slow, so an overload can be called `recovering`), and fq_codel (the link can be congested by others only)
 
 ## 3. Detector and baselines
 
