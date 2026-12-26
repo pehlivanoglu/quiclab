@@ -14,7 +14,7 @@ We check every step of the testbed in order. Each step goes theory, code, test, 
 | 8 | Detector scoring | done | done | **done**: hand-made cases, copy of the pilot |
 | 9 | Grouping: rules and ground truth, no method of our own | done | done | **done**: made-up cases, pilot runs; two links at once waits for the new scenarios |
 | 10 | Grouping scoring | done (fq_codel later) | done | **done**: made-up cases, copy of the pilot; two links at once waits for the new scenarios |
-| 11 | Report | - | - | - |
+| 11 | Report | done | done | browser, pretend runs and the pilot recordings; a real campaign is still missing |
 | 1-2 | Scenario design and preparation (**last**, user) | first look done | - | - |
 | - | Simulation: same changes as the testbed (**very last, must be done**, user) | - | - | - |
 
@@ -189,6 +189,45 @@ Rules approved by the user on 2026-12-26, code `evaluation/scoring/grouping.py` 
 - [ ] **fq_codel needs a different scoring** (user, 2026-12-26: later). It is in `TODO.md`
 - [ ] The second question (who shared a link during the whole run) has no measure yet
 - The pilot has one congested link at a time, so "all in one group" gets 100 %. Its numbers say nothing about how good a method is
+
+## Step 11: report (2026-12-26)
+
+Theory (rules agreed with the user):
+
+- [x] Every number says how many runs or configurations it comes from
+- [x] From 8 configurations on a mean has a 95 % interval. It comes from drawing the configurations again, not single congestions, because the congestions of one run are not independent
+- [x] The share found by chance and the answers that know nothing stand beside the results
+- [x] Faulty runs are left out, but listed with the reason
+- [x] The version of the code is shown, and whether it had uncommitted changes
+- [x] fq_codel stands apart; "one congested link" and "several congested links" are never mixed
+- [x] The reader sees first what limits the numbers (few configurations, no repeats, only one link)
+
+Code:
+
+- [x] `experiments/run.py` and `quiclab/campaign.py`: the one runner. The loops of the pilot, Hayes and FlowBot are gone
+- [x] `evaluation/campaign.py`: all steps for a campaign, one `results.json` and CSV tables
+- [x] `evaluation/viewer/`: campaign results, one run, runs beside each other
+- [x] Score button in the viewer (`evaluation/viewer/job.py`): same as `python -m evaluation.campaign`, one campaign at a time, refused while runs are recorded; pressed in Chrome on a copy of two pilot runs
+- [x] Added to what the user asked: planned events against the labels, jump from a number to the moment in the run, a second campaign beside the first
+
+Test:
+
+- [x] Runner with a pretend `docker`: background, status, stop, stop at once, going on, a second campaign refused. Unit tests for faulty runs, disk and memory
+- [x] Evaluation of the 9 pilot recordings: 25 s, 0.5 s when nothing changed. The grouping table equals the scorer's own (dcSBD draws random numbers)
+- [x] Viewer in Chrome: 80 checks, among them shown values against the recorded ones, zoom, links, broken and missing runs, narrow window
+- [x] Every number once more (user, 2026-12-26), with separate code that starts from the recordings and uses nothing of `evaluation/` (the packet matching of the router trace, the GCC alarms and the methods' answers were taken as they are). On the 9 pilot runs: labels 846 values, causes and links 1,739, detector, grouping, intervals and planned events 7,005, the numbers on the results page 3,681, chart points about 400,000. Four numbers changed on purpose were all noticed. Faults found and corrected:
+  - The chart "Frames that never arrived" counted cancelled frames twice
+  - An alarm that came too late was listed as "none"
+  - The false alarms had no interval in the rows of rare causes
+  - **Player buffer:** the client forgot frames that were cancelled before its first frame was complete. Its player model then stood still and wrote 0 for the whole run (15 clients in 9 pilot runs, a4 in all). Corrected in `qvideo/src/Client.cpp`, with a test. No label or score uses this buffer. The viewer leaves these series out in older recordings
+- [ ] A real campaign with `run.py` (the next pilot)
+
+Good to know:
+
+- Pilot, planned events: 29 of 45 went exactly as planned. 9 of the other 16 are the event `short` (150 ms at 300 %): the plan expected no congestion, but the queue it leaves lasts longer than 200 ms, so the clients are congested. That was a wrong expectation, not a wrong label. The other 7 are jitter (1), random loss (1), CUBIC with RED (3) and fq_codel (2). For the new scenarios: expect congestion from `short`, or make it shorter
+- The player buffer is a model in the client: the first frame plays `buffer_ms` (600 ms) after it arrived, every next one a frame interval later; a late frame stops the picture and moves everything after it. No video is decoded
+- Recordings from before 26 December have no network settings and no code version. They count as sound when nothing else is wrong, with a note
+- [ ] The viewer and the evaluation do not read simulation runs (simulation step, user 2026-12-26)
 
 ## Test night
 

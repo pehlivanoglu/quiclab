@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>quiclab results</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>quiclab results</h1>
+    <div id="status" class="muted" role="status">Loading…</div>
+  </header>
+  <main>
+    <aside id="runs-panel" aria-label="campaigns and runs">
+      <div class="sidebar-heading"><h2>Campaigns</h2><button id="refresh" class="btn tiny" type="button">Refresh</button></div>
+      <form id="run-filters" aria-label="Filter runs">
+        <label>Find a run<input id="f-search" type="search" placeholder="Campaign or run name"></label>
+        <div class="filter-row">
+          <label>Controller<select id="f-cc"></select></label>
+          <label>Queue<select id="f-queue"></select></label>
+          <label>Status<select id="f-status"></select></label>
+        </div>
+        <div class="filter-footer"><span id="run-count" class="muted" aria-live="polite"></span><button id="filter-reset" class="btn tiny" type="button">Clear filters</button></div>
+      </form>
+      <div id="runs"></div>
+    </aside>
+    <section id="detail">
+      <nav class="view-nav" aria-label="Views">
+        <button id="view-results" class="btn" type="button">Campaign results</button>
+        <button id="view-run" class="btn" type="button">Inspect run</button>
+        <button id="view-compare" class="btn" type="button">Compare runs <span id="compare-count">0</span></button>
+        <button id="clear-selection" class="btn clear-sel" type="button" hidden>Clear selection</button>
+      </nav>
+      <div id="view"></div>
+    </section>
+  </main>
+  <div id="tooltip" class="tooltip" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

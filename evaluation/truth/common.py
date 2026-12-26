@@ -107,7 +107,8 @@ def _minus_delay_line(t, q, backlog, coarse: Path, epoch: int, delay_ms: float):
         return q, 0.0
     in_line_bytes = hold(np.asarray(tt), np.asarray(rate), t) * delay_ms / 1000
     pkt = np.where(q > 0, backlog / np.maximum(q, 1), np.nan)
-    size = float(np.nanmedian(pkt)) if np.any(q > 0) else 1250.0
+    size = float(np.nanmedian(pkt)) if np.any(q > 0) else 0.0
+    size = size or 1250.0                                    # a nearly idle link: most samples have no bytes
     line = in_line_bytes / size
     return np.maximum(0.0, np.round(q - line)), float(np.median(line))
 

@@ -24,11 +24,10 @@ Scope: the paper's emulation (Section VI-A, TEACUP testbed) and simulation (Sect
 From `quiclab/`:
 
 ```bash
-.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py list
-.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py validate
+.venv/bin/python experiments/run.py plan hayes-2020                                  # 6 cases, 400 s each
 .venv/bin/python -m pytest -q evaluation/baselines/hayes-2020/test_scenarios.py
-.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py smoke Hayes-2020-TEACUP-1bdp-reverse    # 40 s (user starts)
-.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py run Hayes-2020-TEACUP-1bdp-reverse      # 400 s (user starts)
+.venv/bin/python experiments/run.py start hayes-2020-smoke --background              # 40 s each (user starts)
+.venv/bin/python experiments/run.py start hayes-2020 --background                    # about 44 min (user starts)
 ```
 
 | Item | Paper | Here |
@@ -118,7 +117,7 @@ Source of every value: the paper, and where the paper is silent the authors' rel
 
 - `scenarios.py`: the plans.
 - `third_party/`: two files of the authors' generator, the source of our values ([origin](simulation.md#third-party-sources)); not imported.
-- `mininet.py`: export of a plan to QuicLab's topology / scenario format (used by `sim.py`).
+- `mininet.py`: export of a plan to QuicLab's topology / scenario format (used by `sim.py` and by the testbed suite: `experiments/run.py plan flowbot-2023`, 36 runs, about 39 min; four cases need more than 254 addresses and are left out).
 
 ## papersim: QUIC simulation for both papers
 

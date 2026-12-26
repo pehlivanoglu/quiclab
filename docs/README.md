@@ -34,8 +34,8 @@ quiclab/
 ├── quiclab/         Python package (`python -m quiclab`): topology, scenario, running, recording; web/ = browser pages
 ├── qvideo/          C++ video sender, client and traffic generator (mvfst)
 ├── simulation/      ns-3 simulation; batch_guard.py keeps batches away from testbed runs
-├── experiments/     what we run: pilot.py, k8/ (last campaign, reference for the new one)
-├── evaluation/      what we compute from a recorded run
+├── experiments/     what we run: run.py starts every campaign, pilot.py, k8/ (last campaign, reference for the new one)
+├── evaluation/      what we compute from a recorded run: campaign.py evaluates a campaign, viewer/ shows it in the browser
 │   ├── truth/       who was congested, when, why and on which link; the ground truths of the baseline papers
 │   ├── detector/    GCC-based detector
 │   ├── scoring/     the one detector scorer ([rules](design/detector-scoring.md)) and the one grouping scorer ([rules](design/grouping.md))
@@ -138,7 +138,32 @@ python -m quiclab design           # drag/drop topology designer on http://127.0
 python -m quiclab run -c configs/topologies/shared.yaml -s configs/scenarios/shared-cross.yaml --vis
 ```
 
-Pilot of the congestion ground truth (six runs, about 13 minutes): `.venv/bin/python experiments/pilot.py --run`. What it contains is described at the top of `experiments/pilot.py`.
+### Campaigns: run, evaluate, look
+
+`experiments/run.py` is the one way to run experiments. A suite is a list of plans in Python (`plans(seed)`); there are no scripts per experiment.
+
+```bash
+.venv/bin/python experiments/run.py list                              # the suites and the campaigns on disk
+.venv/bin/python experiments/run.py plan pilot                        # check and show the plans, run nothing
+.venv/bin/python experiments/run.py start pilot --background          # 9 runs, about 20 min, then the evaluation
+.venv/bin/python experiments/run.py start pilot --only p1,p9 --repeat 3
+.venv/bin/python experiments/run.py start pilot --campaign .runs/<campaign>    # go on with a stopped campaign
+.venv/bin/python experiments/run.py status --watch
+.venv/bin/python experiments/run.py stop [--now]                      # after the run that is on; --now: at once, that run is lost
+```
+
+Every recording is checked. A faulty one is moved to `<campaign>-failed_runs` and made once more; after three faulty runs in a row the campaign stops. It also stops below 20 GB of free disk. Only one campaign runs on a computer at a time.
+
+```bash
+.venv/bin/python -m evaluation.campaign .runs/<campaign>              # truth, detector, grouping methods, scores; run.py does this at the end
+.venv/bin/python -m evaluation.viewer                                 # http://127.0.0.1:8770
+```
+
+The evaluation writes `<campaign>/evaluation/` (`results.json` and CSV tables). It computes a run again only when its recording or the evaluation code has changed.
+
+**Score** in the viewer does the same as the first command. It refuses while runs are being recorded, and only one campaign is scored at a time. The viewer changes no recording and deletes nothing. It has three views: the results of a campaign, one run (labels, alarms, groups and charts on the same time axis), and runs beside each other. A row in a list of missed congestions or wrong groups opens the run at that moment. Every view and time window has its own address, so it can be copied. The page is based on the experiment inspector of Sextant (`evaluation/viewer/LICENSE-sextant`). Simulation runs cannot be read yet.
+
+What the pilot contains is described at the top of `experiments/pilot.py`.
 
 ### What `run` does
 

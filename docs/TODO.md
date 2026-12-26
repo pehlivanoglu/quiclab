@@ -32,11 +32,11 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 - [ ] For the paper, on the final campaign: repeat the robustness table and the random-loss result (NOTES, "Insights for the paper")
 - [ ] New scenarios: leave every client enough calm time (more than 10 % of the run), otherwise its normal latency is measured too high and episodes are missed. Check `ambiguous_s` and `clear_s` in `truth/congestion-clients.csv` of the pilot runs. Too little: lower the loss or the bitrate
 - [ ] Hayes scenarios (`evaluation/baselines/hayes-2020/scenarios.py`): change them a little so that they have enough calm time too. In an old smoke run the clients were congested 86-93 % of the time. List every difference from the paper in [baselines](design/baselines.md)
-- [ ] Scenarios and the campaign runner, starting from K8 (`experiments/k8/`). Remove it when the new campaign works. Worth taking over: a bad recording (`quiclab/recording.py`) is moved out and recorded once more, and three bad ones in a row stop the campaign.
-- [ ] One scorer for all experiments: `python -m scoring <run or campaign>`
+- [ ] Scenarios for the new campaign, starting from K8 (`experiments/k8/`), as a suite of `experiments/run.py`. Remove K8 when the new campaign works. Worth taking over: a bad recording (`quiclab/recording.py`) is moved out and recorded once more, and three bad ones in a row stop the campaign.
 
 ## 2. Before the first campaign
 
+- [ ] The campaign evaluation and the result viewer (`evaluation/campaign.py`, `evaluation/viewer/`) read testbed runs only. Make them read simulation runs (`.sim-runs/`) as part of the simulation step (user, 2026-12-26)
 - [ ] The simulation (`simulation/`) still has the old sender queue in front of QUIC. **Must be done, as the last step of the pipeline check (user, 2026-12-25).** Change it like the testbed (a frame waits at most 500 ms to leave, then it is cancelled), also pfifo 150 ms and the 20-50 ms background RTT, before the next simulation runs (the change makes new build ids)
 - [ ] Congestion truth, BBRv2: short episodes without congestion in the network. The sender cuts its window to about half (probably ProbeRTT), and a keyframe then waits in the sender; no loss, smoothed RTT below 1.2 x minimum. 14 of 43 episodes in the K8 `e-tcp` check run, 18 of 66 in `e-mix`, 9 of 75 in `e-hjoin`, 0 of 20 with CUBIC. The sender rule in section 1 is meant to solve this; check these counts again after it
 - [ ] FlowBot scenario capacity-60Mbps in the testbed: every bottleneck is overloaded from start to end, 25-26 of 37 clients have no normal latency (two runs), so the congestion truth cannot label them. Same problem as Hayes (section 1)
