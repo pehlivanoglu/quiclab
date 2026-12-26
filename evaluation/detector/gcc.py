@@ -233,11 +233,11 @@ def packets(run: Run, sid: str) -> list[tuple[int, int, int, int]]:
         if "owd_us" in reader.fieldnames:
             with run.sender_file(sid, "pkts").open() as g:
                 sent = {int(r["pn"]): (int(r["send_mono_us"]), int(r["size"])) for r in csv.DictReader(g)}
-            out = []
+            first, out = min(sent, default=0), []                 # the packet log starts after the connection is set up
             for r in reader:
                 pns = (pn for part in r["ranges"].split(";") for a, b in [part.split("-")] for pn in range(int(a), int(b) + 1))
                 for pn, owd in zip(pns, r["owd_us"].split(";"), strict=True):
-                    if owd:
+                    if owd and pn >= first:
                         send, size = sent[pn]
                         out.append((send, send + int(owd), size, int(r["ack_mono_us"])))
             return out

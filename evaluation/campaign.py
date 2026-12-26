@@ -325,7 +325,9 @@ def main() -> None:
     ap.add_argument("campaign", type=Path)
     ap.add_argument("--jobs", type=int, default=4, help="runs at the same time")
     a = ap.parse_args()
-    evaluate(a.campaign, a.jobs)
+    data = evaluate(a.campaign, a.jobs)
+    if failed := [h["run_id"] for h in data["health"] if h["fault"].startswith("evaluation failed")]:
+        raise SystemExit(f"the evaluation failed for {len(failed)} runs: {', '.join(failed[:10])}")
 
 
 if __name__ == "__main__":

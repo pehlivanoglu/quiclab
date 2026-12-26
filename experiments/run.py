@@ -125,9 +125,9 @@ def start(a) -> int:
         argv += ["--no-evaluate"] if a.no_evaluate else []
         with (folder / "output.log").open("a") as out:
             child = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
-        for _ in range(50):
+        for _ in range(1200):                            # it checks all plans first, which takes some seconds
             time.sleep(0.1)
-            if child.poll() is not None or Q.running():
+            if child.poll() is not None or (Q.running() and (folder / "status.json").exists()):
                 break
         if child.poll() not in (None, 0, 3):
             print((folder / "output.log").read_text()[-2000:])

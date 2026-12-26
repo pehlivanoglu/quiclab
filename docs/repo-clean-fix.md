@@ -250,7 +250,16 @@ Runs whose right answer is known before they start, to check everything done und
 | fault | Client killed, server stopped 1 s, tracer killed, traffic killed, in the first recording only | health check, second recording | first faulty, second sound |
 | others | Hayes smoke runs, 6 FlowBot plans (37-168 clients) | other topologies, many clients | recorded and evaluated |
 
-- [ ] Quick audit run and checked
+- [x] Quick audit `2026-12-26_0135_audit-quick`, 10 of 10 runs sound, checked on a copy:
+  - **Found and corrected:** the evaluation failed on every new recording. The ACK log begins one packet before the packet log (one per client, 119 of 4 million), and the GCC reader did not expect that
+  - **Found and corrected:** `run.py start --background` said "started" after 5 s, before the plans were checked; `status` then said "no campaign yet"
+  - The two runs broken on purpose were reported, put aside and recorded again
+  - Labels: +110 to +200 ms for 3 s gives 3.0-3.1 s congested at the median, +60 to +90 ms gives 2.9-3.0 s ambiguous, +30 and +40 ms clear
+  - Groups with one, two and three links at once are as planned in `group-bbr3-pfifo`
+  - CoDel at 400 Mb/s with 64 TCP flows: at most 2584 packets (limit 5000); 27 % of the samples were at 950 or more, where the old limit would have been full
+  - All kinds of background traffic sent the planned amount
+  - To look at with the night runs: in `delay-bbr2` 5 short episodes that the added delay does not explain, at clients with a short path; BBRv2 probably slows down when the delay rises. 4 of them are called `network`, although only the path delay changed (the keyframes of all clients make a short queue every second)
+  - Known: FlowBot 60 Mb/s has no normal latency for any client, so the methods give no answer; FlowMate cannot read two servers (Hayes)
 - [ ] Night run and checked
 
 ## Notes for later steps

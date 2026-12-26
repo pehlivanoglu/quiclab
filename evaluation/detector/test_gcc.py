@@ -67,9 +67,12 @@ def test_every_packet_of_an_ack_is_used(tmp_path):
     (tmp_path / "scenario.yaml").write_text("duration_s: 6\n")
     (tmp_path / "events.csv").write_text("event,applied_s,applied_mono_ns\nepoch,0,0\n")
     (pub / "a-pkts.csv").write_text("send_mono_us,pn,size,streams\n" + "".join(f"{100 * n},{n},{1000 + n},3\n" for n in range(1, 7)))
-    # packet 3 is lost, packet 4 came without a receive time
-    (pub / "a-pktacks.csv").write_text("ack_mono_us,ranges,owd_us\n900,1-2;4-5,50;60;;70\n950,6-6,80\n")
+    # packet 0 left before the packet log started, packet 3 is lost, packet 4 came without a receive time
+    (pub / "a-pktacks.csv").write_text("ack_mono_us,ranges,owd_us\n800,0-0,40\n900,1-2;4-5,50;60;;70\n950,6-6,80\n")
     assert G.packets(Run(tmp_path), "a") == [(100, 150, 1001, 900), (200, 260, 1002, 900), (500, 570, 1005, 900), (600, 680, 1006, 950)]
+    (pub / "a-pkts.csv").write_text("send_mono_us,pn,size,streams\n100,1,1001,3\n600,6,1006,3\n")
+    with pytest.raises(KeyError):                            # a hole later in the log is a fault
+        G.packets(Run(tmp_path), "a")
 
 
 def test_a_run_folder(tmp_path):
