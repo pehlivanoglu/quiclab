@@ -62,9 +62,9 @@ def make(run, holes=(), lost=0, reasons=""):
         t = t[(t < a) | (t > b)]
     for i, s in enumerate(("a1", "a2")):   # the clients take turns: one client alone is silent for longer
         end = (60, 50)[i]
-        frames = [(k, us(k / 30), 4167) for k in range(30 * end)]
-        write(f"publishers/pub/{s}-pkts.csv", "send_mono_us,pn,size", [(us(x), 1, 1200) for x in t[i::2] if x < end])
-        write(f"publishers/pub/{s}-frames.csv", "index,send_us,size", frames)
+        frames = [(k, us(k / 30), 4167, 4 * k) for k in range(30 * end)]
+        write(f"publishers/pub/{s}-pkts.csv", "send_mono_us,pn,size,streams", [(us(x), 1, 1200, 4 * int(x * 30)) for x in t[i::2] if x < end])
+        write(f"publishers/pub/{s}-frames.csv", "index,send_us,size,stream", frames)
         write(f"publishers/pub/{s}-drops.csv", "index", [])
         write(f"publishers/pub/{s}-cc.csv", "cc", [("cubic",)])
         for x in ("acks", "applimited", "pktacks"):
@@ -87,7 +87,7 @@ def make(run, holes=(), lost=0, reasons=""):
                                           ("r-eth1.win20_within5", 1.0), ("gt_q_invalid", int(bool(reasons))), ("invalid_reasons", f'"{reasons}"')])
 
 
-@pytest.mark.parametrize("kw,text", [({}, ""), ({"holes": [(2, 3)]}, ""), ({"holes": [(20, 20.1)]}, ""), ({"holes": [(20, 20.5)]}, "1 sending pause"),
+@pytest.mark.parametrize("kw,text", [({}, ""), ({"holes": [(2, 3)]}, ""), ({"holes": [(20, 20.2)]}, ""), ({"holes": [(20, 20.5)]}, "1 sending pause"),
                                      ({"lost": 7}, "7 tracer events lost"), ({"reasons": "the run's files filled the 20 GB memory area"}, "memory area")])
 def test_fault(tmp_path, kw, text):
     make(tmp_path / "r", **kw)
@@ -123,9 +123,10 @@ def test_fault(tmp_path, kw, text):
     ("qdiscs.txt", "noqueue 0: root refcnt 2", "netem 10: root refcnt 2 limit 1000 delay 5ms", "pub -> r: delay is 5.0, planned 0"),
     ("publishers/pub/a1-cc.csv", "cubic", "bbr2", "a1: congestion control bbr2, planned cubic"),
     ("publishers/pub/a1-cc.csv", "cubic\n", "", "a1: congestion control (none), planned cubic"),
-    ("publishers/pub/a1-frames.csv", ",4167", ",2000", "a1: video of 480 kb/s, planned 1000"),
-    ("publishers/pub/a2-frames.csv", "0,1000000,4167\n", "0,1000000,4167\n5000,2000000,4167\n", "a2: 1 frame(s) neither arrived nor cancelled, first 5000"),
-    ("publishers/pub/a2-frames.csv", "0,1000000,4167\n", "0,1000000,4167\n5000,48000000,4167\n", ""),       # 4 s before a2 leaves: may be under way
+    ("publishers/pub/a1-frames.csv", ",4167,", ",2000,", "a1: video of 480 kb/s, planned 1000"),
+    ("publishers/pub/a2-frames.csv", "0,1000000,4167,0\n", "0,1000000,4167,0\n5000,2000000,4167,7\n", "a2: 1 frame(s) neither arrived nor cancelled, first 5000"),
+    ("publishers/pub/a2-frames.csv", "0,1000000,4167,0\n", "0,1000000,4167,0\n5000,48000000,4167,7\n", ""),   # 4 s before a2 leaves: may be under way
+    ("publishers/pub/a2-frames.csv", "0,1000000,4167,0\n", "0,1000000,4167,0\n5000,2000000,4167,5880\n", ""),   # old, but its last packet left at 49 s
     ("events.csv", "end,60,60,61000000000,61000000000", "end,60,60,61000000000,61050000000", "the wall clock moved 50.0 ms"),
     ("events.csv", "end,60,60,61000000000,61000000000", "end,60,60,61000000000,61000008000", ""),
     ("code.json", None, None, "the code version is not recorded"),

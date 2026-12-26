@@ -19,7 +19,7 @@ from .config.scenario import load_scenario
 from .config.schema import load_topology
 from .runtime import edge_interfaces
 
-PAUSE_S = 0.15       # the longest silence in the 83 runs of the 2026-12-01 K7 campaign was 0.047 s
+PAUSE_S = 0.25       # longest silence with 11 clients: 0.047 s; with 4 clients on an overloaded link: 0.153 s (2026-12-26)
 WARMUP_S = 5.0       # clients are still starting
 # Normal values of the 28 runs up to 2026-12-25 in brackets.
 EVENT_LATE_S = 0.1   # [3 ms]
@@ -29,7 +29,7 @@ SENT_SHARE = 0.9     # of the planned UDP cross traffic [0.96]
 LINK_OK_SHARE = 0.95 # of the 20 ms windows of a busy link within 5 % of its rate [0.998]
 RATE_SHARE = 0.1     # the mean video rate may differ this much from the plan [0.04]
 CLOCK_US = 1000      # the wall clock against the monotonic clock over a run [8 us]
-SETTLE_S = 5.0       # a frame sent this long before its client's end must have arrived or been cancelled
+SETTLE_S = 5.0       # a frame whose last packet left this long before its client's end must have arrived or been cancelled
 NORMAL_MS = 50       # a client's normal latency above its path's planned delay [0-24]
 CPU_IDLE = 0.1       # of the host, in its busiest second [0.67]
 SENDER_LOGS = ("frames", "drops", "cc", "acks", "applimited", "pkts", "pktacks")
@@ -153,9 +153,9 @@ def _events(rows: list[dict]) -> list[str]:
     return why
 
 
-def _clients(run: Path, topology, scenario, zero_us: float, end: float) -> list[str]:
+def _clients(run: Path, topology, scenario, zero_us: float, zero_mono_us: float, end: float) -> list[str]:
     """Every client got the planned video from the planned CCA, and was logged on both sides for as long as it was
-    connected. zero_us: unix us of run time 0"""
+    connected. zero_us, zero_mono_us: run time 0 on the wall clock and on the monotonic clock"""
     import pandas as pd
     why = []
     for sid, sub in topology.subscribers.items():
@@ -192,9 +192,20 @@ def _clients(run: Path, topology, scenario, zero_us: float, end: float) -> list[
             why.append(f"{sid}: video of {rate:.0f} kb/s, planned {sub.rate_kbps}")
         settled = set(frames["index"][sent < min(stop, last) - SETTLE_S])
         lost = settled - set(got["index"]) - set(pd.read_csv(pub / f"{sid}-drops.csv", usecols=["index"])["index"])
+        if lost:        # on an overloaded link a frame can still be leaving at the end
+            lost -= _leaving(pub, sid, zero_mono_us + (min(stop, last) - SETTLE_S) * 1e6)
         if lost:
             why.append(f"{sid}: {len(lost)} frame(s) neither arrived nor cancelled, first {min(lost)}")
     return why
+
+
+def _leaving(pub: Path, sid: str, after_us: float) -> set[int]:
+    """The frames of which a packet left later than that (monotonic us)"""
+    import pandas as pd
+    pkts = pd.read_csv(pub / f"{sid}-pkts.csv", usecols=["send_mono_us", "streams"], dtype={"streams": str})
+    streams = {int(x) for s in pkts.streams[pkts.send_mono_us > after_us].dropna() for x in s.split(";") if x}
+    frames = pd.read_csv(pub / f"{sid}-frames.csv", usecols=["index", "stream"])
+    return set(frames["index"][frames.stream.isin(streams)])
 
 
 def _traffic(run: Path, scenario) -> list[str]:
@@ -234,8 +245,8 @@ def fault(run_dir: Path) -> str:
         with (run / "events.csv").open() as f:
             rows = list(csv.DictReader(f))
         start, end = (next(r for r in rows if r["event"] == x) for x in ("epoch", "end"))
-        zero_us = int(end["applied_unix_ns"]) / 1e3 - float(end["applied_s"]) * 1e6
-        why = _host(run) + _network(run, topology, scenario) + _events(rows) + _clients(run, topology, scenario, zero_us, float(end["applied_s"])) + _traffic(run, scenario)
+        zero_us, zero_mono_us = (int(end[k]) / 1e3 - float(end["applied_s"]) * 1e6 for k in ("applied_unix_ns", "applied_mono_ns"))
+        why = _host(run) + _network(run, topology, scenario) + _events(rows) + _clients(run, topology, scenario, zero_us, zero_mono_us, float(end["applied_s"])) + _traffic(run, scenario)
         moved = [int(r["applied_unix_ns"]) - int(r["applied_mono_ns"]) for r in (start, end)]
         if abs(moved[1] - moved[0]) / 1e3 > CLOCK_US:
             why.append(f"the wall clock moved {(moved[1] - moved[0]) / 1e6:.1f} ms during the run")
