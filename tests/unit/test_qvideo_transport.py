@@ -101,6 +101,13 @@ def test_video_and_telemetry(cc, tmp_path):
         if cc.startswith("bbr"):
             assert any(row["phase"] != "unknown" for row in acks), "missing BBR phase"
         rows(server_dir / f"{client_id}-sent.csv")
+        limited = rows(server_dir / f"{client_id}-applimited.csv")
+        states = [row["app_limited"] for row in limited]
+        assert all(a != b for a, b in zip(states, states[1:])), "one row per change"
+        # loopback is far faster than the video: almost always nothing left to send, for every controller
+        t = [int(row["mono_us"]) for row in limited]
+        share = sum(b - a for a, b, s in zip(t, t[1:], states) if s == "1") / (t[-1] - t[0])
+        assert share > 0.9, f"{cc}: app-limited only {share:.0%} of an idle path"
         owd = rows(server_dir / f"{client_id}-owd.csv")
         assert sum(int(row["packets_timed"]) for row in owd) > 0
 
@@ -138,46 +145,69 @@ class Link(threading.Thread):
             time.sleep(0.0005)
 
 
-def test_one_stream_per_frame_on_a_narrow_lossy_link(tmp_path):
-    """2.5 Mb/s of video over 1.8 Mb/s with 1 % loss: every frame has its own stream, older frames go first, and the
-    packet and discard logs say which frame is which."""
+@pytest.mark.parametrize("cc", get_args(CcAlgo))
+def test_old_frames_are_cancelled_on_a_narrow_lossy_link(cc, tmp_path):
+    """2.5 Mb/s of video over 1.8 Mb/s with 1 % loss: every frame has its own stream, older frames go first, a frame of
+    which no byte has left within 500 ms is cancelled, and every other frame arrives."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     log = (tmp_path / "server.log").open("w")
-    server = subprocess.Popen([str(SERVER), "--host=127.0.0.1", f"--port={port}", "--cc=cubic", "--workers=1", "--pkt_log",
+    server = subprocess.Popen([str(SERVER), "--host=127.0.0.1", f"--port={port}", f"--cc={cc}", "--workers=1", "--pkt_log",
                                "--send_buffer_ms=500", f"--out_dir={tmp_path / 's'}", "--logtostderr=1"], stdout=log, stderr=log)
     link = Link(port, 1.8, 0.01)
     try:
         time.sleep(1)
         link.start()
-        subprocess.run([str(CLIENT), "--host=127.0.0.1", f"--port={link.port}", "--id=c", "--duration_s=8", "--rate_kbps=2500",
-                        f"--out_dir={tmp_path / 'c'}"], check=True, timeout=20, capture_output=True)
+        subprocess.run([str(CLIENT), "--host=127.0.0.1", f"--port={link.port}", "--id=c", "--duration_s=12", "--rate_kbps=2500",
+                        f"--out_dir={tmp_path / 'c'}"], check=True, timeout=25, capture_output=True)
     finally:
         link.on = False
         server.terminate()
         server.wait(timeout=10)
         log.close()
     sent, got = rows(tmp_path / "s" / "c-frames.csv"), rows(tmp_path / "c" / "c-frames.csv")
+    drops = rows(tmp_path / "s" / "c-drops.csv")
     stream = {r["stream"]: int(r["index"]) for r in sent}
     assert len(stream) == len(sent) > 50, "one stream per frame"
-    # every packet's streams are known frames, every delivered frame was carried by packets
-    carried, first = {}, {}
+    size = {int(r["index"]): int(r["size"]) for r in sent}
+    produced = {int(r["index"]): int(r["send_us"]) for r in sent}
+    # the packet log runs on the monotonic clock, the frame log on the wall clock
+    offset = int(time.time_ns() / 1000 - time.monotonic_ns() / 1000)
+    carried, first, last = {}, {}, {}
     for r in rows(tmp_path / "s" / "c-pkts.csv"):
         for s in filter(None, r["streams"].split(";")):
             if s in stream:
-                carried[stream[s]] = carried.get(stream[s], 0) + int(r["size"])
-                first.setdefault(stream[s], int(r["send_mono_us"]))
-    size = {int(r["index"]): int(r["size"]) for r in sent}
-    assert all(carried[int(r["index"])] >= size[int(r["index"])] for r in got)
+                i = stream[s]
+                carried[i] = carried.get(i, 0) + int(r["size"])
+                first.setdefault(i, int(r["send_mono_us"]))
+                last[i] = int(r["send_mono_us"])
+    received = {int(r["index"]) for r in got}
+    assert all(carried[i] >= size[i] for i in received)
     order = sorted(first, key=lambda i: (first[i], i))
     assert order == sorted(order), "a newer frame started before an older one"
-    # a discarded group: first frame expired; younger ones went with it
-    drops = rows(tmp_path / "s" / "c-drops.csv")
-    assert {r["reason"] for r in drops} == {"expired", "previous_frame_discarded"}
-    assert all((r["reason"] == "expired") == (int(r["age_us"]) > 500000) for r in drops)
-    heads = {}
-    for r in drops:
-        heads.setdefault(r["gop"], r["reason"])
-    assert set(heads.values()) == {"expired"}
-    assert not {int(r["index"]) for r in drops} & set(size), "a frame is either sent or discarded"
+    # the limit holds (checked every 5 ms, plus scheduling noise): every frame starts in time or is cancelled unsent
+    given_up = {int(r["index"]): r for r in drops}
+    assert len(given_up) == len(drops) > 20, "a frame is given up once"
+    assert all(first[i] + offset - produced[i] < 520_000 for i in first)
+    assert not set(given_up) & set(first), "a cancelled frame was sent"
+    assert all(500_000 < int(r["age_us"]) < 520_000 and r["stream"] in stream for r in drops)
+    # each frame counts by itself: frames after a cancelled one in the same second are still sent
+    assert any(i + 1 in received and (i + 1) % 30 for i in given_up)
+    produced_all = set(size)
+    # the link is used: a frame cut halfway would waste it
+    assert sum(size[i] for i in received) * 8 / 12e6 > 0.6 * 1.8
+    # every frame given to QUIC arrived or was given up, but for the last ones
+    end = max(produced_all)
+    assert not {i for i in size if i < end - 45} - received - set(given_up)
+    # the client moves past every given-up frame: its count matches the sender's
+    skipped = int(rows(tmp_path / "c" / "c-playback.csv")[-1]["skipped_frames"])
+    missing = {i for i in given_up if min(received) < i < max(received)} - received
+    assert abs(skipped - len(missing)) <= 20, f"playback skipped {skipped}, missing {len(missing)}"
+    # the path is too slow, so the connection is rarely app-limited, whatever the controller
+    limited = rows(tmp_path / "s" / "c-applimited.csv")
+    t = [int(r["mono_us"]) for r in limited] + [max(last.values())]       # the last state holds to the end
+    share = sum(max(0, b - a) for a, b, r in zip(t, t[1:], limited) if r["app_limited"] == "1") / (t[-1] - t[0])
+    print(cc, "app-limited", round(share, 2), "latest first byte ms", max(first[i] + offset - produced[i] for i in first) // 1000, "given up", len(given_up),
+          "skipped", skipped, "missing", len(missing), "in both", len(set(given_up) & received))
+    assert share < 0.5

@@ -3,11 +3,13 @@
 // One connection = one client = one fixed rendition from the ladder. Frames are
 // produced on a wall-clock-aligned live schedule (all clients of one rendition
 // and phase see the same encoder output), one unidirectional stream per frame.
-// The app never waits for the transport: frames are written as they are
+// The app never waits for the transport: frames go to QUIC as they are
 // "encoded", so a congested path builds sender-side backlog like a live encoder.
+// There is no queue in front of QUIC. A frame of which no byte has left
+// within --send_buffer_ms is cancelled in QUIC (stream reset). Every frame counts by
+// itself; the dependency of P-frames on earlier frames is not modelled.
 
 #include "Common.h"
-#include "SendQueue.h"
 
 #include <folly/Synchronized.h>
 #include <folly/init/Init.h>
@@ -29,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <csignal>
+#include <deque>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -44,7 +47,7 @@ DEFINE_double(size_sigma, 0.2, "lognormal sigma of per-frame size noise");
 DEFINE_uint64(seed, 1, "frame size seed");
 DEFINE_int32(stats_ms, 50, "sender CC stats sampling interval");
 DEFINE_int32(workers, 1, "QUIC worker threads (one EventBase each)");
-DEFINE_int32(send_buffer_ms, 1000, "sender frame queue limit in media time (GOP-aware head drop); 0 = unlimited");
+DEFINE_int32(send_buffer_ms, 500, "a frame of which no byte has left within this time is cancelled; 0 = never");
 DEFINE_uint64(start_unix_us, 0, "stream start (CLOCK_REALTIME us) shared by all clients; 0 = now");
 DEFINE_string(out_dir, "/tmp/qvideo-server", "per-connection logs");
 DEFINE_bool(record_acks, true, "write per-ACK detector inputs (<client>-acks.csv, -sent.csv)");
@@ -114,7 +117,7 @@ class PacingObserver : public quic::ManagedObserver {
   std::chrono::microseconds interval{0};
 };
 
-constexpr std::chrono::microseconds kPumpInterval{5000};
+constexpr std::chrono::microseconds kExpiryCheck{5000};
 
 // Processing order across all connections, so an offline replay interleaves
 // sends and ACKs of every flow exactly as they happened.
@@ -146,6 +149,38 @@ const char* bbrPhase(const quic::QuicConnectionStateBase* conn) {
       return "unknown";
   }
 }
+
+// When the connection is app-limited: it has sent everything it was given and
+// the congestion window has room. mvfst tracks this per connection, for every
+// controller; the per-ACK app_limited column is the controller's own flag, which
+// Copa never sets and CUBIC uses only for idle. One row per change. A connection
+// starts app-limited. Writing one frame, or only an ACK, ends the state for the
+// duration of that write.
+class AppLimitedLog : public quic::ManagedObserver {
+ public:
+  explicit AppLimitedLog(const std::string& base)
+      : quic::ManagedObserver(EventSetBuilder().enable(Events::appRateLimitedEvents).build()) {
+    csv_.open(base + "-applimited.csv");
+    csv_ << "mono_us,app_limited\n";
+  }
+
+  void appRateLimited(quic::QuicSocketLite*, const AppLimitedEvent&) noexcept override { set(true); }
+  void startWritingFromAppLimited(quic::QuicSocketLite*, const AppLimitedEvent&) noexcept override { set(false); }
+  void flush() { csv_.flush(); }
+
+ private:
+  void set(bool limited) {
+    if (!known_ || limited != limited_) {
+      csv_ << monoUs(quic::Clock::now()) << ',' << int(limited) << '\n';
+    }
+    known_ = true;
+    limited_ = limited;
+  }
+
+  bool known_{false};
+  bool limited_{false};
+  std::ofstream csv_;
+};
 
 // Exact one-way delay of the video's own QUIC packets, in 5 ms bins of send
 // time. The client reports each packet's receive time in its ACKs (relative
@@ -439,6 +474,14 @@ class PacketLog : public quic::ManagedObserver {
   std::vector<quic::PacketNum> pns_;
 };
 
+struct Frame {
+  uint64_t index;
+  bool keyframe;
+  uint32_t size;
+  uint64_t producedUs;
+  StreamId stream{0};
+};
+
 class Session : public quic::QuicSocket::ConnectionSetupCallback,
                 public quic::QuicSocket::ConnectionCallback,
                 public quic::QuicSocket::ReadCallback {
@@ -515,18 +558,17 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     pacing_ = std::make_shared<PacingObserver>();
     sock_->addObserver(pacing_);
     framesCsv_.open(base + "-frames.csv");
-    // send_us: when the frame was produced (carried to the client for OWD);
-    // write_us: when it left the sender queue for QUIC.
-    framesCsv_ << "index,keyframe,size,send_us,write_us,stream\n";
+    // send_us: when the frame was produced and handed to QUIC (carried to the client for OWD).
+    framesCsv_ << "index,keyframe,size,send_us,stream\n";
     dropsCsv_.open(base + "-drops.csv");
-    // reason: expired = older than --send_buffer_ms; previous_frame_discarded = dropped
-    // with its GOP because an earlier frame of it expired.
-    dropsCsv_ << "t_us,index,gop,keyframe,size,age_us,reason\n";
-    queue_.emplace(uint64_t(FLAGS_send_buffer_ms) * 1000);
+    // Frames cancelled because no byte of them had left within --send_buffer_ms.
+    dropsCsv_ << "t_us,index,keyframe,size,age_us,stream\n";
+    appLimited_ = std::make_shared<AppLimitedLog>(base);
+    sock_->addObserver(appLimited_);
     if (FLAGS_record_acks) {
-      // Sender-side backlog not yet on the wire: frame queue + QUIC unsent.
+      // Sender-side backlog: bytes not yet on the wire.
       acks_ = std::make_shared<AckRecorder>(base, FLAGS_owd ? request_->recvBasisUs : 0, [this] {
-        return queue_->bytes() + quicUnsent(sock_->getTransportInfo());
+        return unsentBytes();
       });
       sock_->addObserver(acks_);
     }
@@ -542,7 +584,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     // cc: the controller mvfst actually runs (TransportInfo), not the flag.
     statsCsv_ << "t_us,cc,srtt_us,min_rtt_us,latest_rtt_us,cwnd_bytes,inflight_bytes,"
                  "pacing_bps,bw_est_bps,bytes_sent,bytes_acked,retx_bytes,lost_packets,"
-                 "app_bytes,queue_bytes,queue_age_us,quic_unsent_bytes,backlog_bytes,dropped_frames\n";
+                 "app_bytes,oldest_frame_age_us,backlog_bytes,dropped_frames\n";
 
     nextIndex_ = schedule_.firstFrame(qvideo::nowUs());
     if (auto it = cfg_.pauses.find(request_->clientId); it != cfg_.pauses.end()) {
@@ -556,13 +598,13 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     scheduleFrame();
     statsTimer_->scheduleTimeout(FLAGS_stats_ms);
     if (FLAGS_send_buffer_ms > 0) {
-      pumpTimer_ = folly::AsyncTimeout::make(*evb_, [this]() noexcept {
-        pump();
+      expiryTimer_ = folly::AsyncTimeout::make(*evb_, [this]() noexcept {
         if (!done_) {
-          pumpTimer_->scheduleTimeoutHighRes(kPumpInterval);
+          expireFrames();
+          expiryTimer_->scheduleTimeoutHighRes(kExpiryCheck);
         }
       });
-      pumpTimer_->scheduleTimeoutHighRes(kPumpInterval);
+      expiryTimer_->scheduleTimeoutHighRes(kExpiryCheck);
     }
   }
 
@@ -604,62 +646,68 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
       return;
     }
     // Produce every frame whose time has passed (a late timer must not lower
-    // the encoded bitrate); the queue decides what reaches QUIC.
-    std::vector<qvideo::QueuedFrame> dropped;
+    // the encoded bitrate).
     for (uint64_t now = qvideo::nowUs(); schedule_.timeUs(nextIndex_) <= now; ++nextIndex_) {
       const uint64_t k = nextIndex_;
       if (paused(k)) {
         continue;
       }
-      queue_->push({k, k / params_.gopFrames, k % params_.gopFrames == 0,
-                    qvideo::frameSize(params_, k), qvideo::nowUs()}, dropped);
+      if (!writeFrame({k, k % params_.gopFrames == 0, qvideo::frameSize(params_, k), qvideo::nowUs()})) {
+        return;
+      }
     }
-    logDrops(dropped);
-    pump();
     scheduleFrame();
   }
 
-  // Hand queued frames to QUIC while its unsent data is below one cwnd, so
-  // the backlog stays in the queue, where stale frames can still be dropped.
-  // Unlimited mode writes everything at once (no queue in front of QUIC).
-  void pump() {
-    if (done_) {
-      return;
-    }
-    std::vector<qvideo::QueuedFrame> dropped;
-    queue_->dropStale(qvideo::nowUs(), dropped);
-    logDrops(dropped);
-    const auto info = sock_->getTransportInfo();
-    uint64_t unsent = quicUnsent(info);
-    const uint64_t cap = FLAGS_send_buffer_ms > 0 ? std::max<uint64_t>(info.congestionWindow, 1)
-                                                  : std::numeric_limits<uint64_t>::max();
-    while (!queue_->empty() && unsent < cap) {
-      const qvideo::QueuedFrame f = queue_->front();
-      queue_->pop();
-      if (!writeFrame(f)) {
+  // Give up every frame that has waited longer than the limit without a byte sent. A
+  // frame that has started is finished: on a link that stays too slow every frame would
+  // otherwise be cancelled halfway and almost none would arrive (measured 2026-12-25:
+  // 26 of 571 frames instead of 268, 2.5 Mb/s of video on 1.2 Mb/s).
+  void expireFrames() {
+    const uint64_t now = qvideo::nowUs();
+    const uint64_t limit = uint64_t(FLAGS_send_buffer_ms) * 1000;
+    dropDelivered();
+    std::deque<Frame> keep;
+    while (!live_.empty() && now - live_.front().producedUs > limit) {
+      const Frame f = live_.front();
+      live_.pop_front();
+      const auto* stream = sock_->getState()->streamManager->findStream(f.stream);
+      if (!stream) {
+        continue;  // delivered
+      }
+      if (stream->nextOffsetToWrite() > 0) {
+        keep.push_back(f);
+        continue;
+      }
+      // The code tells the client which frame it is: no header has left to say so.
+      if (sock_->resetStream(f.stream, quic::ApplicationErrorCode(f.index)).hasError()) {
+        finish("cannot cancel frame " + std::to_string(f.index));
         return;
       }
-      unsent += f.size;
+      logDrop(f, now);
+    }
+    live_.insert(live_.begin(), keep.begin(), keep.end());
+  }
+
+  // mvfst removes a stream once every byte of it is acknowledged.
+  void dropDelivered() {
+    while (!live_.empty() && !sock_->getState()->streamManager->findStream(live_.front().stream)) {
+      live_.pop_front();
     }
   }
 
-  uint64_t quicUnsent(const quic::TransportInfo& info) const {
-    return appBytes_ > info.totalNewStreamBytesSent ? appBytes_ - info.totalNewStreamBytesSent : 0;
+  // Bytes given to QUIC that have never been sent (cancelled frames left out).
+  uint64_t unsentBytes() const {
+    return sock_->getState()->flowControlState.sumCurStreamBufferLen;
   }
 
-  void logDrops(const std::vector<qvideo::QueuedFrame>& dropped) {
-    const uint64_t now = qvideo::nowUs();
-    for (const auto& f : dropped) {
-      dropsCsv_ << now << ',' << f.index << ',' << f.gop << ',' << int(f.keyframe) << ',' << f.size
-                << ',' << now - f.producedUs << ','
-                << (now - f.producedUs > uint64_t(FLAGS_send_buffer_ms) * 1000 ? "expired" : "previous_frame_discarded")
-                << '\n';
-    }
-    droppedFrames_ += dropped.size();
-    droppedSinceWrite_ += dropped.size();
+  void logDrop(const Frame& f, uint64_t now) {
+    dropsCsv_ << now << ',' << f.index << ',' << int(f.keyframe) << ',' << f.size << ',' << now - f.producedUs << ','
+              << f.stream << '\n';
+    ++droppedFrames_;
   }
 
-  bool writeFrame(const qvideo::QueuedFrame& f) {
+  bool writeFrame(Frame f) {
     // One stream per frame: a loss holds back only its own frame. Streams are sent in
     // frame order (lower order first, not interleaved), retransmissions included.
     auto id = sock_->createUnidirectionalStream();
@@ -677,9 +725,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     h.size = f.size;
     h.rateKbps = params_.rateKbps;
     h.sendUs = f.producedUs;
-    // The queue is FIFO in frame order: everything dropped since the last
-    // write lies right before this frame.
-    h.skippedBefore = uint32_t(droppedSinceWrite_);
+    h.skippedBefore = 0;  // every frame is given to QUIC; a cancelled one is reported by its stream's reset
     auto buf = quic::Buf::create(h.size);
     std::memset(buf->writableData(), 0, h.size);
     std::memcpy(buf->writableData(), &h, sizeof(h));
@@ -689,9 +735,9 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
       return false;
     }
     appBytes_ += h.size;
-    droppedSinceWrite_ = 0;
-    framesCsv_ << f.index << ',' << int(h.keyframe) << ',' << h.size << ',' << h.sendUs << ','
-               << qvideo::nowUs() << ',' << *id << '\n';
+    f.stream = *id;
+    live_.push_back(f);
+    framesCsv_ << f.index << ',' << int(h.keyframe) << ',' << h.size << ',' << h.sendUs << ',' << *id << '\n';
     return true;
   }
 
@@ -706,19 +752,20 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
         : 0;
     const uint64_t minRtt = info.maybeMinRtt ? info.maybeMinRtt->count() : 0;
     const uint64_t t = qvideo::nowUs();
-    const uint64_t unsent = quicUnsent(info);
+    dropDelivered();
+    const uint64_t oldestAge = live_.empty() ? 0 : t - live_.front().producedUs;
     std::ostringstream row;
     row << t << ',' << quic::congestionControlTypeToString(info.congestionControlType) << ','
         << info.srtt.count() << ',' << minRtt << ','
         << info.lrtt.count() << ',' << info.congestionWindow << ',' << info.bytesInFlight << ','
         << pacingBps << ',' << bwBps << ',' << info.bytesSent << ',' << info.bytesAcked << ','
         << info.totalBytesRetransmitted << ',' << info.totalPacketsMarkedLost << ',' << appBytes_
-        << ',' << queue_->bytes() << ',' << queue_->oldestAgeUs(t) << ',' << unsent << ','
-        << queue_->bytes() + unsent << ',' << droppedFrames_ << '\n';
+        << ',' << oldestAge << ',' << unsentBytes() << ',' << droppedFrames_ << '\n';
     statsCsv_ << row.str();
     statsCsv_.flush();
     framesCsv_.flush();
     dropsCsv_.flush();
+    appLimited_->flush();
     if (acks_) {
       acks_->flush();
     }
@@ -742,8 +789,11 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     if (statsTimer_) {
       statsTimer_->cancelTimeout();
     }
-    if (pumpTimer_) {
-      pumpTimer_->cancelTimeout();
+    if (expiryTimer_) {
+      expiryTimer_->cancelTimeout();
+    }
+    if (appLimited_) {
+      appLimited_->flush();
     }
     dropsCsv_.flush();
     framesCsv_.flush();
@@ -769,6 +819,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
   std::shared_ptr<AckRecorder> acks_;
   std::shared_ptr<OwdRecorder> owd_;
   std::shared_ptr<PacketLog> pktLog_;
+  std::shared_ptr<AppLimitedLog> appLimited_;
   std::string requestBuf_;
   std::optional<qvideo::Request> request_;
   qvideo::VideoParams params_;
@@ -777,10 +828,9 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
   uint64_t appBytes_{0};
   std::unique_ptr<folly::AsyncTimeout> frameTimer_;
   std::unique_ptr<folly::AsyncTimeout> statsTimer_;
-  std::unique_ptr<folly::AsyncTimeout> pumpTimer_;
-  std::optional<qvideo::SendQueue> queue_;
+  std::unique_ptr<folly::AsyncTimeout> expiryTimer_;
+  std::deque<Frame> live_;                 // written, not known to be delivered, in frame order
   uint64_t droppedFrames_{0};
-  uint64_t droppedSinceWrite_{0};
   std::ofstream dropsCsv_;
   std::ofstream framesCsv_;
   std::ofstream statsCsv_;

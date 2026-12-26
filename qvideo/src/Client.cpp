@@ -20,6 +20,7 @@
 #include <csignal>
 #include <filesystem>
 #include <map>
+#include <set>
 
 DEFINE_string(host, "", "server address");
 DEFINE_int32(port, 4433, "server UDP port");
@@ -187,11 +188,17 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
       streams_.erase(id);
     }
   }
-  void readError(StreamId id, QuicError) noexcept override { streams_.erase(id); }
+  // The sender cancelled a frame; the reset code is its index.
+  void readError(StreamId id, QuicError e) noexcept override {
+    if (const auto* index = e.code.asApplicationErrorCode()) {
+      cancelled_.insert(*index);
+    }
+    streams_.erase(id);
+  }
 
  private:
   void onFrame(const qvideo::FrameHeader& h, uint64_t now) {
-    const int64_t late = playback_.onFrame(h.index, now, h.skippedBefore);
+    const int64_t late = playback_.onFrame(h.index, now, missingBefore(h));
     const uint64_t owd = now > h.sendUs ? now - h.sendUs : 0;
     ++frames_;
     bytes_ += h.size;
@@ -199,6 +206,38 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
     ++owdCount_;
     framesCsv_ << h.index << ',' << int(h.keyframe) << ',' << h.size << ',' << h.sendUs << ','
                << now << ',' << owd << ',' << late << '\n';
+  }
+
+  // How many frames right before this one playback can move past: cancelled frames
+  // and frames already here.
+  // Under heavy loss a few resets never arrive (seen in the loopback test), so a frame
+  // still missing kLostMs after a newer one counts as cancelled too.
+  uint64_t missingBefore(const qvideo::FrameHeader& h) {
+    uint64_t low = h.index;
+    settled_.insert(h.index);
+    const uint64_t old = kLostMs * uint64_t(FLAGS_fps) / 1000;
+    checked_ = checked_ ? checked_ : h.index;
+    for (; checked_ + old < h.index; ++checked_) {
+      if (!settled_.count(checked_)) {
+        cancelled_.insert(checked_);
+      }
+    }
+    if (!cancelled_.empty()) {
+      const uint64_t first = *cancelled_.begin();
+      while (low > first && (settled_.count(low - 1) || cancelled_.count(low - 1))) {
+        --low;
+      }
+      for (auto it = cancelled_.lower_bound(low); it != cancelled_.end() && *it < h.index;) {
+        settled_.insert(*it);
+        it = cancelled_.erase(it);
+      }
+    }
+    constexpr uint64_t kKeep = 1000;  // frames; far more than can be reordered
+    if (h.index > kKeep) {
+      settled_.erase(settled_.begin(), settled_.lower_bound(h.index - kKeep));
+      cancelled_.erase(cancelled_.begin(), cancelled_.lower_bound(h.index - kKeep));
+    }
+    return h.index - low;
   }
 
   void onStats() {
@@ -225,6 +264,10 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
   folly::EventBase* evb_;
   std::shared_ptr<quic::QuicClientTransport> transport_;
   std::map<StreamId, std::string> streams_;
+  static constexpr uint64_t kLostMs = 2000;
+  uint64_t checked_{0};           // frames below this one are settled or cancelled
+  std::set<uint64_t> settled_;    // frames received or cancelled
+  std::set<uint64_t> cancelled_;  // frames reset by the sender, playback not yet told
   qvideo::Playback playback_;
   std::unique_ptr<folly::AsyncTimeout> statsTimer_;
   std::unique_ptr<folly::AsyncTimeout> pingTimer_;
