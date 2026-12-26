@@ -50,7 +50,6 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 
 ## 4. Code
 
-- [ ] No client comes back after leaving (user, 2026-12-25); whoever joins later is a new client. Change K8's hchurn plan and remove the code for second sessions (`<client>_2`)
 - [ ] Comments in the simulator sources (`simulation/ns3/quicsim`, `quicsimq`, `simlab/plan.py`) name removed pages. Correct them with the next rebuild, because the build identity is a hash of the sources
 
 ## 5. Later

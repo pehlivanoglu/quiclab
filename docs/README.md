@@ -163,13 +163,15 @@ Tables are CSV; packet traces are Parquet, or CSV when the image has no pyarrow 
 |------|---------|
 | `topology.yaml`, `scenario.yaml` | config copies |
 | `events.csv` | ground truth: `epoch` (t=0), every scenario event and live edit with planned `at_s`, applied time (`applied_s` from the epoch, monotonic and unix ns), target, detail, status, error; `end`, `teardown` |
+| `code.json` | what the run was made with: git commit, files that differed from it, a hash of the differences, hashes of the video and traffic programs |
+| `qdiscs.txt` | what `tc` reported at the start (qdiscs and classes) on both ends of every link; the health check compares it with the scenario |
 | `publishers/<pub>/<sub>-frames.csv` | every frame sent: index, keyframe, size, send time, stream |
 | `publishers/<pub>/<sub>-cc.csv` | sender CC samples every `stats_ms`, plus the age of the oldest frame not yet acknowledged (`oldest_frame_age_us`), bytes QUIC has not sent yet (`backlog_bytes`) and `dropped_frames` |
 | `publishers/<pub>/<sub>-applimited.csv` | one row per change: from `mono_us` on, the connection is app-limited (1: nothing left to send) or not (0); the last row holds to the end. The same for every congestion controller; `app_limited` in `-acks.csv` is the controller's own flag, always 0 with CUBIC and Copa |
 | `publishers/<pub>/<sub>-owd.csv` | exact one-way delay of the video's own QUIC packets every 5 ms (FlowBot's step; runs before 2026-11-03: 10 ms) (bins of send time, gap-free grid): `packets_sent`, `packets_timed` (with a receive timestamp; the rest were lost or untimed), `owd_min_us` / `owd_mean_us` / `owd_max_us`. Oracle, not an estimate: the client reports each packet's receive time in its ACKs (QUIC ACK receive timestamps, IETF draft-02, 1 us) relative to its connection start, which it sends in its request; both ends share one CLOCK_MONOTONIC. Includes propagation + transmission + queuing. `--owd=false` on the server turns it off. Clients send a QUIC PING every 50 ms (`--ping_ms`): without an ack-eliciting packet the client never retires old ACK ranges, they fill its ACK packets after enough losses and the timestamps stop (runs before this fix: high-rate clients lose OWD coverage mid-run) |
 | `publishers/<pub>/<sub>-owd-est.csv` | sender-side OWD estimate without an oracle, written by `evaluation/baselines/sbd/owd_estimate.py` from `-acks.csv`: RTT sample minus min RTT (forward + reverse queueing), same 5 ms send-time grid as `-owd.csv`, one sample per ACK. Relative only (zero-mean it per window, as FlowBot does) |
 | `publishers/<pub>/<sub>-acks.csv`, `-sent.csv` | per-ACK congestion-detector inputs (RTT sample, delivery rate, BBR estimate, cwnd, inflight, sender backlog, BBR phase, losses) and AppData bytes written |
-| `publishers/<pub>/<sub>-drops.csv` | every frame cancelled because no byte of it had left within `send_buffer_ms`: time, index, keyframe, size, age, stream |
+| `publishers/<pub>/<sub>-drops.csv` | every cancelled frame: time, index, keyframe, size, age, stream, `sent` (0: no byte had left within `send_buffer_ms`; 1: all had left, but a packet was lost and the frame was too old to send again) |
 | `clients/<sub>-frames.csv` | every frame received: send/recv time, OWD, lateness vs playback |
 | `clients/<sub>-playback.csv` | goodput, buffer, stalls, mean OWD every `stats_ms` |
 | `router-metrics/<router>/<iface>*.csv` | qdisc counters and queue occupancy (`queue_metrics`) |
@@ -237,8 +239,8 @@ What the network does over one run. See `quiclab/config/scenario.py`.
     the realized load of a heavy-tailed process can differ from `mean_mbps`;
     `traffic/<id>-bursts.csv` gives the realized offered load.
   - `join` / `leave`: a subscriber connects late / stops. Subscribers without
-    a `join` start at t=0. A subscriber can leave and join again; its later
-    sessions have their own files (`<sub>_2-...`).
+    a `join` start at t=0. A subscriber connects once: a viewer that comes later is
+    another subscriber.
   - `bursts`, `bg`, `salvo`, `pause`: UDP bursts, steady background traffic, groups of
     short TCP flows, and a pause of one client's video. Fields: `quiclab/config/scenario.py`.
 

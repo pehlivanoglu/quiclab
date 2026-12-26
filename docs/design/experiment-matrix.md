@@ -317,12 +317,12 @@ Join and churn events were weak spots: earlier onset recall was close to 0 and g
 | J01 | sjoin: viewers join one bottleneck (ASV ramp 15 s up / 15 s hold / 10 s down) | LEAF | 12 | 12 | BBRv3 | pfifo50 | D2-default | cbr | 0.3 | 0.7 | 506 | 506 |
 | J02 | hjoin: viewers join, events on X, Y and root | U3 | 16 | 7/6/3 | BBRv2 | codel | D3-mixed | onoff | 0.5 | 0.8 | 353 | 914 |
 | J03 | hjoin down to the deepest leaf L4, then Y and root | U4 | 20 | 8/6/4/2 | Copa | pie | D4-default-jitter | mix | 0.5 | 0.6 | 584 | 1645 |
-| J04 | hchurn: per leaf one client stays, one joins at 80 s, one leaves at 300 s, one leaves at 200 s and rejoins at 400 s | SPLIT2 | 8 | 4/4 | CUBIC | red | D1-short | bursty | 0.55 | 0.85 | 145 | 291 |
+| J04 | hchurn: per leaf one client stays, one joins at 80 s, one leaves at 300 s, one leaves at 200 s; a fifth client, if the leaf has one, joins at 400 s (nobody comes back since 2026-12-25) | SPLIT2 | 8 | 4/4 | CUBIC | red | D1-short | bursty | 0.55 | 0.85 | 145 | 291 |
 | J05 | hchurn on parallel leaves (negative: no shared bottleneck); 20 clients so every leaf holds the 4 churn roles | PAR3 | 20 | 10/6/4 | BBRv3 | mix | D5-long-jitter | cbr | 0.4 | 0.8 | 286 | 547 |
 
 Sizing:
 - **sjoin / hjoin:** joining viewers are one aggregate synchronized-video UDP source (ASV), as in the existing scenarios. It ramps to (u − U)·C on the target link, with u ∈ {1.05, 1.15} alternating over events (v4 H-JOIN rule). Links are sized on the real clients only.
-- **hchurn:** real clients leave and rejoin. Links are sized on every client that appears during the run.
+- **hchurn:** real clients join and leave. Links are sized on every client that appears during the run.
 
 Client rates are drawn as in the main block (seed 9001), and the capacity floor is applied. No link needed lifting, and the largest flow share is 0.25.
 

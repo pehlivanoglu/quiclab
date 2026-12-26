@@ -8,7 +8,7 @@ What the emulated scenarios are made of. How to start a run: [README](../README.
 
 - One QUIC connection per client, one stream per frame (older frames first), one fixed bitrate per client. No bitrate adaptation. A sender rule that lowers it is planned ([TODO](../TODO.md), section 1).
 - Neighbour (MAC) addresses are written by hand at start, so there is no ARP during a run. ARP requests share the queue with the traffic; under overload they were dropped and a link went silent for a second.
-- Frames go straight to QUIC, without a queue of our own. A frame of which no byte has left the sender within `send_buffer_ms` (500 ms) is cancelled in QUIC. A frame that has started is finished, and its lost packets are resent without a time limit.
+- Frames go straight to QUIC, without a queue of our own. A frame of which no byte has left the sender within `send_buffer_ms` (500 ms) is cancelled in QUIC. A frame that has started is finished. Once all its bytes have left and it is older than 500 ms, nothing of it is sent again; if a packet of it is then lost, the frame is cancelled (user, 2026-12-25).
 - Every frame counts by itself (user, 2026-12-25): the frames after a cancelled one are still sent, although a real decoder could not use them before the next keyframe.
 - A started frame is not cancelled because on a link that stays too slow every frame would be cut halfway: 26 of 571 frames arrived instead of 268 (BBRv2, 2.5 Mb/s of video on 1.2 Mb/s).
 - Before 2026-12-25 a queue in front of QUIC held the frames and the limit covered only the time in that queue; frames reached the client up to 2.5 s late.
@@ -49,7 +49,7 @@ UDP background does not react to congestion. Under overload the video is then th
 | web | salvos of short CUBIC flows with Pareto sizes, sized to the event's load |
 | persist | a surge held for a long time |
 | join (sjoin, hjoin) | joining viewers, modelled as one aggregate synchronised video source |
-| hchurn | real clients join, leave and rejoin |
+| hchurn | real clients join and leave; nobody comes back (user, 2026-12-25) |
 
 - `u` is the planned load with the video at its calm rate. The video usually backs off, so the measured load is lower. In early gate runs with u = 1.3 the video fell to 0.43–0.66 of its calm rate and the real total load was 1.18–1.24.
 - **An event in the plan does not prove that the link was congested or that every client behind it was affected.** Scoring must use the recording. See [ground-truth.md](ground-truth.md).

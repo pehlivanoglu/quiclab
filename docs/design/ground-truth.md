@@ -43,7 +43,7 @@ All of these can be changed after the runs by recomputing from the same logs. On
 
 Each client is processed separately. Frames are sorted by `send_us`.
 
-**4.1 Select valid frames.** Keep the frames sent while the client was connected. Remove the frames sent in the first 3 seconds of every connection, counted from its first frame, also when a client comes back: the CCA is still speeding up, so they can be late on an empty network. They get no label and do not count for normal. Remove frames sent in the last 2 seconds of the run or connection that did not arrive, because they may still be in flight. Frames the server logged as discarded are kept.
+**4.1 Select valid frames.** Keep the frames sent while the client was connected. Remove the frames sent in the first 3 seconds of the client's connection, counted from its first frame: the CCA is still speeding up, so they can be late on an empty network. They get no label and do not count for normal. Remove frames sent in the last 2 seconds of the run or connection that did not arrive, because they may still be in flight. Frames the server logged as discarded are kept.
 
 **4.2 Latency.** `latency = recv_us − send_us`. A frame that never arrived, or that the server discarded, has infinite latency.
 
@@ -143,7 +143,7 @@ The stream ID shows which frame a packet belongs to. Runs with an invalid router
 
 - **One QUIC stream per frame.** A loss does not hold back later frames, and the stream ID identifies the frame. Older frames are sent first.
 - **The server logs the stream IDs in every packet**, including retransmissions. This is needed only for the GT-Q validation.
-- **A frame waits in the sender for at most 500 ms** (15 frames at 30 fps); then it is cancelled. The limit ends when its first byte has left. It is the 600 ms target minus the longest one-way path delay (OWD, 100 ms). The code uses time, not a frame count. The limit is the same for all clients.
+- **A frame waits in the sender for at most 500 ms** (15 frames at 30 fps); then it is cancelled. A frame that has started is finished. Once all its bytes have left and it is older than 500 ms, it is not sent again, so a packet lost after that costs the frame. It is the 600 ms target minus the longest one-way path delay (OWD, 100 ms). The code uses time, not a frame count. The limit is the same for all clients.
 - **Every frame counts by itself.** When a frame is cancelled, the following ones are still sent. I and P frames are not distinguished.
 - **The first 10 seconds and at least 10% of every run are free of congestion.** Otherwise normal is measured too high.
 - **Raw logs are kept.** `send_us`, `recv_us` and discard records are stored for every frame, so labels can be recomputed with other parameters.
