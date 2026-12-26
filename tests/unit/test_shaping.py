@@ -69,7 +69,7 @@ def test_rate_plus_aqm_chains_aqm_under_htb():
         (
             AqmKind.red,
             "red limit 240000 min 20000 max 60000 avpkt 1200 burst 28 "
-            "probability 0.02 bandwidth 20mbit ecn",
+            "probability 0.1 bandwidth 20mbit ecn",
         ),
         (AqmKind.pie, "pie ecn"),
         (AqmKind.fq_codel, "fq_codel ecn"),
@@ -117,7 +117,7 @@ def test_live_aqm_change_replaces_only_the_leaf():
     ) == [
         "tc qdisc del dev r1-eth0 parent 5:1 handle 20:",
         "tc qdisc add dev r1-eth0 parent 5:1 handle 20: red limit 240000 "
-        "min 20000 max 60000 avpkt 1200 burst 28 probability 0.02 "
+        "min 20000 max 60000 avpkt 1200 burst 28 probability 0.1 "
         "bandwidth 20mbit ecn",
     ]
 
@@ -199,7 +199,7 @@ def test_red_profile_defaults_unchanged_and_scales() -> None:
 
     spec = DirectionSpec(bandwidth_mbps=20)
     assert _aqm_name(AqmKind.red, spec, None) == (
-        "red limit 240000 min 20000 max 60000 avpkt 1200 burst 28 probability 0.02 bandwidth 20mbit ecn")
+        "red limit 240000 min 20000 max 60000 avpkt 1200 burst 28 probability 0.1 bandwidth 20mbit ecn")
     scaled = _aqm_name(AqmKind.red, DirectionSpec(bandwidth_mbps=90), None, None, (100_000, 300_000))
     assert "limit 1200000 min 100000 max 300000" in scaled and "burst 139" in scaled
 

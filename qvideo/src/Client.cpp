@@ -2,6 +2,7 @@
 // playback with a fixed startup/jitter buffer (see Playback.h).
 
 #include "Common.h"
+#include "Missing.h"
 #include "Playback.h"
 
 #include <fizz/protocol/CertificateVerifier.h>
@@ -191,24 +192,14 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
   // The sender cancelled a frame; the reset code is its index.
   void readError(StreamId id, QuicError e) noexcept override {
     if (const auto* index = e.code.asApplicationErrorCode()) {
-      giveUp(*index);
+      missing_.cancelled(*index);
     }
     streams_.erase(id);
   }
 
  private:
-  // A frame that will not come. Counted here and not by Playback, which moves past it
-  // only once every older frame has arrived or been cancelled.
-  void giveUp(uint64_t index) {
-    if (!started_) {  // a small cancelled frame can be known before the large first one is complete
-      cancelled_.insert(index);
-    } else if (index > first_ && !settled_.count(index) && cancelled_.insert(index).second) {
-      ++skipped_;
-    }
-  }
-
   void onFrame(const qvideo::FrameHeader& h, uint64_t now) {
-    const int64_t late = playback_.onFrame(h.index, now, missingBefore(h));
+    const int64_t late = playback_.onFrame(h.index, now, missing_.before(h.index));
     const uint64_t owd = now > h.sendUs ? now - h.sendUs : 0;
     ++frames_;
     bytes_ += h.size;
@@ -216,41 +207,6 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
     ++owdCount_;
     framesCsv_ << h.index << ',' << int(h.keyframe) << ',' << h.size << ',' << h.sendUs << ','
                << now << ',' << owd << ',' << late << '\n';
-  }
-
-  // How many frames right before this one playback can move past: cancelled frames
-  // and frames already here.
-  // Under heavy loss a few resets never arrive (seen in the loopback test), so a frame
-  // still missing kLostMs after a newer one counts as cancelled too.
-  uint64_t missingBefore(const qvideo::FrameHeader& h) {
-    uint64_t low = h.index;
-    settled_.insert(h.index);
-    const uint64_t old = kLostMs * uint64_t(FLAGS_fps) / 1000;
-    if (!started_) {
-      started_ = true;
-      checked_ = first_ = h.index;
-      cancelled_.erase(cancelled_.begin(), cancelled_.upper_bound(first_));
-      skipped_ += cancelled_.size();
-    }
-    for (; checked_ + old < h.index; ++checked_) {
-      giveUp(checked_);
-    }
-    if (!cancelled_.empty()) {
-      const uint64_t first = *cancelled_.begin();
-      while (low > first && (settled_.count(low - 1) || cancelled_.count(low - 1))) {
-        --low;
-      }
-      for (auto it = cancelled_.lower_bound(low); it != cancelled_.end() && *it < h.index;) {
-        settled_.insert(*it);
-        it = cancelled_.erase(it);
-      }
-    }
-    constexpr uint64_t kKeep = 1000;  // frames; far more than can be reordered
-    if (h.index > kKeep) {
-      settled_.erase(settled_.begin(), settled_.lower_bound(h.index - kKeep));
-      cancelled_.erase(cancelled_.begin(), cancelled_.lower_bound(h.index - kKeep));
-    }
-    return h.index - low;
   }
 
   void onStats() {
@@ -261,7 +217,7 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
     std::ostringstream row;
     row << now << ',' << frames_ << ',' << bytes_ << ',' << uint64_t(goodput) << ','
         << playback_.bufferUs(now) / 1000 << ',' << playback_.stalls() << ','
-        << playback_.stallUs() / 1000 << ',' << owdMs << ',' << skipped_ << '\n';
+        << playback_.stallUs() / 1000 << ',' << owdMs << ',' << missing_.skipped() << '\n';
     playCsv_ << row.str();
     playCsv_.flush();
     framesCsv_.flush();
@@ -277,13 +233,7 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
   folly::EventBase* evb_;
   std::shared_ptr<quic::QuicClientTransport> transport_;
   std::map<StreamId, std::string> streams_;
-  static constexpr uint64_t kLostMs = 2000;
-  bool started_{false};           // the first frame is here
-  uint64_t checked_{0};           // frames below this one are settled or cancelled
-  uint64_t first_{0};             // the first frame received
-  uint64_t skipped_{0};           // frames given up
-  std::set<uint64_t> settled_;    // frames received or cancelled
-  std::set<uint64_t> cancelled_;  // frames reset by the sender, playback not yet told
+  qvideo::Missing missing_{uint32_t(FLAGS_fps)};
   qvideo::Playback playback_;
   std::unique_ptr<folly::AsyncTimeout> statsTimer_;
   std::unique_ptr<folly::AsyncTimeout> pingTimer_;

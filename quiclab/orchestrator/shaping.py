@@ -72,6 +72,8 @@ _ORDER_RATE = "10gbit"
 
 _RED_MIN_BYTES, _RED_MAX_BYTES = 20_000, 60_000
 _RED_AVPKT = 1200
+# Drop probability at the upper threshold (user, 2026-12-26; it was 0.02). The simulation uses the same value.
+RED_PROBABILITY = 0.1
 # RED's hard limit is in bytes; a packet limit is converted at full-size packets.
 _MTU_BYTES = 1500
 
@@ -106,7 +108,7 @@ def _red_profile(min_bytes: int | None, max_bytes: int | None, limit_packets: in
     lo, hi = min_bytes or _RED_MIN_BYTES, max_bytes or _RED_MAX_BYTES
     burst = _red_burst(lo, hi)
     limit = limit_packets * _MTU_BYTES if limit_packets else 4 * hi
-    return f"limit {limit} min {lo} max {hi} avpkt {_RED_AVPKT} burst {burst} probability 0.02"
+    return f"limit {limit} min {lo} max {hi} avpkt {_RED_AVPKT} burst {burst} probability {RED_PROBABILITY:g}"
 
 
 def _with_dist_dir(cmd: str) -> str:
