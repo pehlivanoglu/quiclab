@@ -620,7 +620,7 @@ def first_ack_us(path: Path, max_pn: int):
     with path.open() as f:
         next(f, None)
         for line in f:
-            t, _, ranges = line.rstrip("\n").partition(",")
+            t, ranges = line.rstrip("\n").split(",")[:2]
             if not ranges:
                 continue
             t_us = int(t)

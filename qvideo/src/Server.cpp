@@ -402,11 +402,13 @@ class AckRecorder : public quic::ManagedObserver {
 // stats timer, never on the send or ACK path's critical section.
 class PacketLog : public quic::ManagedObserver {
  public:
-  explicit PacketLog(const std::string& base)
+  // recvBasisUs: as in AckRecorder; 0 = no OWD values.
+  PacketLog(const std::string& base, int64_t recvBasisUs)
       : quic::ManagedObserver(EventSetBuilder()
                                   .enable(Events::packetsWrittenEvents)
                                   .enable(Events::acksProcessedEvents)
-                                  .build()) {
+                                  .build()),
+        recvBasisUs_(recvBasisUs) {
     pkts_.rdbuf()->pubsetbuf(pktsBuf_.data(), pktsBuf_.size());
     acks_.rdbuf()->pubsetbuf(acksBuf_.data(), acksBuf_.size());
     pkts_.open(base + "-pkts.csv");
@@ -416,7 +418,8 @@ class PacketLog : public quic::ManagedObserver {
     // packet carries, first send or retransmission; ';'-joined, empty without video.
     pkts_ << "send_mono_us,pn,size,streams\n";
     // ranges: newly acked packet numbers "a-b;c-d" (inclusive), ascending.
-    acks_ << "ack_mono_us,ranges\n";
+    // owd_us: one-way delay of each of them in the same order, ';'-joined; empty where the ACK gave no receive time.
+    acks_ << "ack_mono_us,ranges,owd_us\n";
   }
 
   void packetsWritten(quic::QuicSocketLite*, const PacketsWrittenEvent& event) noexcept override {
@@ -444,18 +447,29 @@ class PacketLog : public quic::ManagedObserver {
       }
       pns_.clear();
       for (const auto& packet : ack.ackedPackets) {
-        pns_.push_back(packet.packetNum);
+        std::optional<int64_t> owd;
+        if (recvBasisUs_ > 0 && packet.receiveRelativeTimeStampUsec) {
+          owd = recvBasisUs_ + packet.receiveRelativeTimeStampUsec->count() - monoUs(packet.outstandingPacketMetadata.time);
+        }
+        pns_.emplace_back(packet.packetNum, owd);
       }
       std::sort(pns_.begin(), pns_.end());
       acks_ << monoUs(ack.ackTime) << ',';
       size_t i = 0;
       while (i < pns_.size()) {
         size_t j = i;
-        while (j + 1 < pns_.size() && pns_[j + 1] == pns_[j] + 1) {
+        while (j + 1 < pns_.size() && pns_[j + 1].first == pns_[j].first + 1) {
           ++j;
         }
-        acks_ << (i ? ";" : "") << pns_[i] << '-' << pns_[j];
+        acks_ << (i ? ";" : "") << pns_[i].first << '-' << pns_[j].first;
         i = j + 1;
+      }
+      acks_ << ',';
+      for (size_t k = 0; k < pns_.size(); ++k) {
+        acks_ << (k ? ";" : "");
+        if (pns_[k].second) {
+          acks_ << *pns_[k].second;
+        }
       }
       acks_ << '\n';
     }
@@ -471,7 +485,8 @@ class PacketLog : public quic::ManagedObserver {
   std::array<char, 1 << 18> acksBuf_{};
   std::ofstream pkts_;
   std::ofstream acks_;
-  std::vector<quic::PacketNum> pns_;
+  int64_t recvBasisUs_{0};
+  std::vector<std::pair<quic::PacketNum, std::optional<int64_t>>> pns_;
 };
 
 // Which of the watched streams had a packet declared lost. mvfst closes a stream that is
@@ -611,7 +626,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
       sock_->addObserver(owd_);
     }
     if (FLAGS_pkt_log) {
-      pktLog_ = std::make_shared<PacketLog>(base);
+      pktLog_ = std::make_shared<PacketLog>(base, FLAGS_owd ? request_->recvBasisUs : 0);
       sock_->addObserver(pktLog_);
     }
     statsCsv_.open(base + "-cc.csv");

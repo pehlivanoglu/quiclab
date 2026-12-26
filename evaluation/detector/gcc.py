@@ -12,21 +12,28 @@ Every constant below is libwebrtc's default (S, source file in the comment). The
 (draft-ietf-rmcat-gcc-02, sections 5.1-5.4) uses a Kalman filter instead of the trendline; libwebrtc's trendline
 is what WebRTC runs, so this follows libwebrtc. Rate control is not part of detection and is not implemented.
 Output per packet update: the hypothesis "normal" / "overusing" / "underusing".
+
+    .venv/bin/python -m evaluation.detector.gcc RUN [RUN ...]        # -> <RUN>/detector/gcc.csv: every alarm, run time in s
 """
 
 from __future__ import annotations
 
+import argparse
+import csv
 import math
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
+
+from evaluation.baselines.run_reader import Run
 
 # inter_arrival_delta.{h,cc}, delay_based_bwe.cc
-SEND_TIME_GROUP_MS = 5.0          # kSendTimeGroupLength
-BURST_DELTA_MS = 5.0              # kBurstDeltaThreshold
-MAX_BURST_MS = 100.0              # kMaxBurstDuration
+SEND_TIME_GROUP_US = 5_000        # kSendTimeGroupLength
+BURST_DELTA_US = 5_000            # kBurstDeltaThreshold
+MAX_BURST_US = 100_000            # kMaxBurstDuration
 REORDER_RESET = 3                 # kReorderedResetThreshold
-ARRIVAL_OFFSET_RESET_MS = 3000.0  # kArrivalTimeOffsetThreshold
-STREAM_TIMEOUT_MS = 2000.0        # kStreamTimeOut
+ARRIVAL_OFFSET_RESET_US = 3_000_000  # kArrivalTimeOffsetThreshold
+STREAM_TIMEOUT_US = 2_000_000     # kStreamTimeOut
 # trendline_estimator.{h,cc}
 WINDOW = 20                       # kDefaultTrendlineWindowSize
 SMOOTHING = 0.9                   # kDefaultTrendlineSmoothingCoeff
@@ -44,41 +51,42 @@ MAX_TIME_DELTA_MS = 100.0         # kMaxTimeDeltaMs in UpdateThreshold
 @dataclass
 class _Group:
     size: int = 0
-    first_send: float | None = None
-    send: float | None = None
-    first_arrival: float | None = None
-    complete: float | None = None
-    last_system: float | None = None
+    first_send: int | None = None
+    send: int | None = None
+    first_arrival: int | None = None
+    complete: int | None = None
+    last_system: int | None = None
 
     def empty(self) -> bool:
         return self.first_send is None
 
 
 class InterArrivalDelta:
-    def __init__(self, group_ms: float = SEND_TIME_GROUP_MS):
-        self.group_ms = group_ms
+    """In whole us like libwebrtc: a gap of exactly 5 ms does not start a group, and rounding must not decide it."""
+
+    def __init__(self):
         self.reset()
 
     def reset(self) -> None:
         self.cur, self.prev, self.reordered = _Group(), _Group(), 0
 
-    def _belongs_to_burst(self, arrival: float, send: float) -> bool:
+    def _belongs_to_burst(self, arrival: int, send: int) -> bool:
         arrival_delta = arrival - self.cur.complete
         send_delta = send - self.cur.send
         if send_delta == 0:
             return True
         propagation_delta = arrival_delta - send_delta
-        return propagation_delta < 0 and arrival_delta <= BURST_DELTA_MS and \
-            arrival - self.cur.first_arrival < MAX_BURST_MS
+        return propagation_delta < 0 and arrival_delta <= BURST_DELTA_US and \
+            arrival - self.cur.first_arrival < MAX_BURST_US
 
-    def _new_group(self, arrival: float, send: float) -> bool:
+    def _new_group(self, arrival: int, send: int) -> bool:
         if self.cur.empty():
             return False
         if self._belongs_to_burst(arrival, send):
             return False
-        return send - self.cur.first_send > self.group_ms
+        return send - self.cur.first_send > SEND_TIME_GROUP_US
 
-    def compute(self, send: float, arrival: float, system: float, size: int):
+    def compute(self, send: int, arrival: int, system: int, size: int):
         """(send_delta, arrival_delta, size_delta) when a group closed against a previous one, else None."""
         out = None
         if self.cur.empty():
@@ -91,7 +99,7 @@ class InterArrivalDelta:
                 sd = self.cur.send - self.prev.send
                 ad = self.cur.complete - self.prev.complete
                 sysd = self.cur.last_system - self.prev.last_system
-                if ad - sysd >= ARRIVAL_OFFSET_RESET_MS:
+                if ad - sysd >= ARRIVAL_OFFSET_RESET_US:
                     self.reset()
                     return None
                 if ad < 0:
@@ -186,25 +194,25 @@ class TrendlineEstimator:
         self.last_update = now_ms
 
 
-def detect(packets, group_ms: float = SEND_TIME_GROUP_MS) -> list[tuple[float, str]]:
-    """packets: iterable of (send_ms, arrival_ms, size) on one clock pair; processed sorted by arrival
-    (delay_based_bwe.cc SortedByReceiveTime). Returns (arrival_ms, state) at every trendline update.
-    The system time of a packet is its arrival time (offline replay)."""
-    ia, tl = InterArrivalDelta(group_ms), TrendlineEstimator()
+def detect(packets) -> list[tuple[int, str]]:
+    """packets: (send, arrival, size, known), in whole us, of every packet with a known arrival; known = when its ACK reached
+    the sender. Taken ACK by ACK and by arrival within one (delay_based_bwe.cc IncomingPacketFeedbackVector), so nothing
+    is used before the sender has it. Returns (known, state) at every trendline update."""
+    ia, tl = InterArrivalDelta(), TrendlineEstimator()
     last = None
     out = []
-    for send, arr, size in sorted(packets, key=lambda p: (p[1], p[0])):
-        if last is not None and arr - last > STREAM_TIMEOUT_MS:
-            ia, tl = InterArrivalDelta(group_ms), TrendlineEstimator()
-        last = arr
-        d = ia.compute(send, arr, arr, int(size))
+    for send, arr, size, known in sorted(packets, key=lambda p: (p[3], p[1], p[0])):
+        if last is not None and known - last > STREAM_TIMEOUT_US:
+            ia, tl = InterArrivalDelta(), TrendlineEstimator()
+        last = known
+        d = ia.compute(send, arr, known, size)
         if d is not None:
-            out.append((arr, tl.update(d[1], d[0], arr)))
+            out.append((known, tl.update(d[1] / 1000, d[0] / 1000, (arr + 500) // 1000)))      # the trendline takes whole ms
     return out
 
 
-def episodes(states: list[tuple[float, str]]) -> list[tuple[float, float]]:
-    """Overuse spans: from an update that enters "overusing" to the next update that leaves it."""
+def episodes(states: list[tuple[int, str]]) -> list[tuple[int, int]]:
+    """Overuse spans: from an update that enters "overusing" to the next update that leaves it, or to the last update."""
     out, start = [], None
     for t, s in states:
         if s == "overusing" and start is None:
@@ -213,5 +221,53 @@ def episodes(states: list[tuple[float, str]]) -> list[tuple[float, float]]:
             out.append((start, t))
             start = None
     if start is not None:
-        out.append((start, math.inf))
+        out.append((start, states[-1][0]))
     return out
+
+
+def packets(run: Run, sid: str) -> list[tuple[int, int, int, int]]:
+    """Every packet of a client whose ACK told when it arrived, for detect(). Runs before 2026-12-26 did not log this:
+    there it is one packet per ACK, the newest one, without its size (detection does not use sizes)."""
+    with run.sender_file(sid, "pktacks").open() as f:
+        reader = csv.DictReader(f)
+        if "owd_us" in reader.fieldnames:
+            with run.sender_file(sid, "pkts").open() as g:
+                sent = {int(r["pn"]): (int(r["send_mono_us"]), int(r["size"])) for r in csv.DictReader(g)}
+            out = []
+            for r in reader:
+                pns = (pn for part in r["ranges"].split(";") for a, b in [part.split("-")] for pn in range(int(a), int(b) + 1))
+                for pn, owd in zip(pns, r["owd_us"].split(";"), strict=True):
+                    if owd:
+                        send, size = sent[pn]
+                        out.append((send, send + int(owd), size, int(r["ack_mono_us"])))
+            return out
+    with run.sender_file(sid, "acks").open() as f:
+        return [(int(r["sent_mono_us"]), int(r["sent_mono_us"]) + int(r["owd_us"]), 0, int(r["mono_us"]))
+                for r in csv.DictReader(f) if r["owd_us"]]
+
+
+def alarms(run: Run, sid: str) -> list[tuple[float, float]]:
+    """(on, off) in run time (s)"""
+    return [(run.t_mono_us(a), run.t_mono_us(b)) for a, b in episodes(detect(packets(run, sid)))]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Alarms of the GCC-based detector for recorded runs")
+    ap.add_argument("runs", nargs="+", type=Path)
+    ap.add_argument("--out", type=Path, help="output folder (one run only); default <RUN>/detector")
+    a = ap.parse_args()
+    if a.out and len(a.runs) > 1:
+        ap.error("--out takes one run")
+    for path in a.runs:
+        run, out = Run(path), a.out or path / "detector"
+        out.mkdir(parents=True, exist_ok=True)
+        with (out / "gcc.csv").open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(("run_id", "client_id", "t_on", "t_off"))
+            for sid in run.subs:
+                w.writerows((path.name, sid, f"{on:.6f}", f"{off:.6f}") for on, off in alarms(run, sid))
+        print(out / "gcc.csv")
+
+
+if __name__ == "__main__":
+    main()

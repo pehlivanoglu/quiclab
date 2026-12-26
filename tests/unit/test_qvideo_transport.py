@@ -45,7 +45,7 @@ def test_video_and_telemetry(cc, tmp_path):
     with server_log.open("w") as output:
         server = subprocess.Popen([
             str(SERVER), "--host=127.0.0.1", f"--port={port}", f"--cc={cc}",
-            "--workers=2", f"--out_dir={server_dir}", "--logtostderr=1",
+            "--workers=2", f"--out_dir={server_dir}", "--logtostderr=1", "--pkt_log",
         ], stdout=output, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 10
@@ -98,6 +98,14 @@ def test_video_and_telemetry(cc, tmp_path):
         assert all(int(row["pacing_bps"]) >= 0 for row in stats)
         acks = rows(server_dir / f"{client_id}-acks.csv")
         assert any(row["owd_us"] for row in acks), "no ACK receive timestamps"
+        # the packet log has the arrival of every acked packet, the newest one of an ACK as in the ACK log
+        with (server_dir / f"{client_id}-pktacks.csv").open() as f:
+            pktacks = list(csv.DictReader(f))
+        numbers = [n for r in pktacks for p in r["ranges"].split(";") for a, b in [p.split("-")] for n in range(int(a), int(b) + 1)]
+        delays = [x for r in pktacks for x in r["owd_us"].split(";")]
+        assert len(numbers) == len(delays) and sum(map(bool, delays)) > 0.95 * len(delays)
+        assert len(numbers) > 2 * len(acks), "one value per ACK only"
+        assert [r["owd_us"].split(";")[-1] for r in pktacks] == [r["owd_us"] for r in acks]
         if cc.startswith("bbr"):
             assert any(row["phase"] != "unknown" for row in acks), "missing BBR phase"
         rows(server_dir / f"{client_id}-sent.csv")
