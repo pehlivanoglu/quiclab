@@ -1,122 +1,176 @@
-# Ground truths and scoring
+# Congestion ground truth spec
 
-> **Old (user, 2026-12-25):** The congestion ground truth will be written from scratch. Only gt-flowbot and gt-hayes (`truth/`) are still computed. The code was removed; it is in git at `985546a` (`git show 985546a:<path>`). This page is kept as a source for the new version.
+Version: draft 4, 25 December 2026
 
-How we decide whether a client was really congested, and how a detector is scored. Written 2026-12-25 from the code and from spec v1.2 (2026-11-12). It replaces spec v1.2; the old text is in git (`git show 9c25e4f:docs/ground-truth-and-scoring-spec-v1.2.md`).
+> **Definition:** A flow is congested when, for 200 ms, all of its client's frames arrive at least 100 ms later than that client's normal latency, or never arrive.
 
-## Overview
+## 1. Scope
 
-| Name | Question | Source | Status |
+- Ultra low latency live video sent from one server to many clients. The server works like an edge CDN server: frames arrive ready and the server fans them out. There is no encoder.
+- The label is **per flow**. Which flows share a bottleneck is outside this spec.
+- The label is built only from **latency measured at the client**. Router data (GT-Q) is not part of the label. Its only use is described in section 6.
+
+## 2. Required data
+
+| Field | Source | Purpose |
+|---|---|---|
+| `client_id`, `frame_id` | Server and client logs | Matching frames |
+| `send_us` | Server log | Time the frame is ready at the server. In the testbed this equals its production time |
+| `recv_us` | Client log | Time the last byte of the frame reaches the client |
+| Discard time and reason | `drops.csv` | Frames the server never sent |
+| Client connect and disconnect times | Server log | So that frames for a client that has left are not counted as late |
+
+In the testbed, `send_us` and `recv_us` come from the same machine clock.
+
+## 3. Parameters
+
+| Name | Value | Origin | Values to sweep |
 |---|---|---|---|
-| **GT-L** (latency) | Do the client's frames arrive late for a sustained time? | client frame delay | **main truth** (user, 2026-12-22); `scripts/gt3.py` with source B |
-| GT-Q (queue) | Does the queue on the path fail to drain? | per-packet router trace | side truth; `scripts/gtq.py` |
-| GT-H (harm) | Do frames miss the playback deadline? | client frame log + GT-Q | side truth; `scripts/gtq.py` |
-| gt-flowbot, gt-hayes | the baseline papers' own truths | router queue samples | computed for every run; `truth/` |
-| GT1 (standing queue), GT2 (demand ≥ capacity) | older queue truths | router counters | to be removed (user, 2026-12-25); still computed after every run |
+| `DEADLINE` | 600 ms | Ahmet's target | 400, 800 |
+| `LATE` | 100 ms | Proposal: one sixth of 600 ms | 50, 200 |
+| `CLEAR` | 50 ms | Proposal: half of `LATE` | Follows `LATE`/2 |
+| `HOLD` | 200 ms | Proposal: 6 frames at 30 fps | 100, 300 |
+| `BASE_PCT` | 10th percentile | Proposal | 5th, 25th |
+| `MIN_FRAMES` | 30 | Proposal: 1 second at 30 fps | |
+| `STARTUP` | 3 s | Pilot of 25 December 2026: the start of a connection was late for up to 1.6 s | |
+| `TAIL` | 2 s | Proposal: covers frames still in flight at the end of a run | |
 
-GT-L is the main truth because GT-Q and GT1 mark too many short episodes.
+Values marked "Proposal" are not taken from the literature. They are fixed after the pilot runs, **without looking at GT-Q**.
 
-## GT-L
+All of these can be changed after the runs by recomputing from the same logs. One caveat: the server discards frames after 500 ms (section 7), so results for an 800 ms `DEADLINE` are only approximate.
 
-Per client, on delta frames only; keyframes are left out because their size alone makes them late.
+## 4. Labelling steps
 
-1. Frame delay = arrival time − send time (one shared clock, so it is exact).
-2. q = frame delay − the lowest frame delay of the last 10 s. The baseline restarts when the path's own delay changes; ±0.25 s around such a change counts as no data.
-3. An episode starts when q stays at or above 10 ms for 0.5 s. The onset is dated back to the start of that window.
-4. The state ends when q falls below 5 ms. The episode ends after 0.5 s without an active frame.
-5. Outside episodes, a frame is AMBIGUOUS when q stayed at or above 5 ms for 150 ms, otherwise CLEAR. An alarm in ambiguous time is not a false alarm.
+Each client is processed separately. Frames are sorted by `send_us`.
 
-Two rules are applied when scoring:
+**4.1 Select valid frames.** Keep the frames sent while the client was connected. Remove the frames sent in the first 3 seconds of every connection, counted from its first frame, also when a client comes back: the CCA is still speeding up, so they can be late on an empty network. They get no label and do not count for normal. Remove frames sent in the last 2 seconds of the run or connection that did not arrive, because they may still be in flight. Frames the server logged as discarded are kept.
 
-- **Queue on the path:** only episodes that overlap a GT1 or GT2 queue on the client's path count. In the last campaign this removed 2.1 % of the episodes. Removing GT1 and GT2 therefore changes GT-L slightly. **Open decision.**
-- **Chains:** consecutive episodes with the same onset count as one. They appear because the sender drops frames, which leaves a gap of 0.5 s or more in the client's log; without this rule the November runs had 2.2 times too many episodes. The code (`gtl_fix.py`) is only on `grouping-v2`.
+**4.2 Latency.** `latency = recv_us − send_us`. A frame that never arrived, or that the server discarded, has infinite latency.
 
-Known weak points:
+**4.3 Normal.** `normal` = the 10th percentile of the latencies of the frames that arrived. If fewer than 30 frames arrived, mark the client as "normal unknown" and do not label it.
 
-- If the sender drops all delta frames, only keyframes arrive and GT-L has no data.
-- The 10 s baseline can lose a queue that never drains.
-- 15 % of the episodes (last campaign) had their delay only in the sender's queue, not in a router. **Open decision:** show them separately (suggested) or leave them out.
-- GT-L uses the same packet timing a delay-based detector reads. Say so in the paper.
+**4.4 Increase.** `increase = latency − normal`. A frame is **late** if `increase ≥ 100 ms`, **clear** if `increase < 50 ms`, and **intermediate** otherwise.
 
-`gt3.py` also has a source A (5 ms packet-delay bins plus loss). It is not GT-L.
+**4.5 Decision time.** The state of a frame becomes known at:
 
-## GT-Q
-
-From the packet trace ([packet-trace.md](packet-trace.md)), per router egress and client. No hand-picked time constants:
-
-- τ = 8 · 1500 B / C: one packet's transmission time at the current capacity;
-- W = max(largest base RTT through that egress, frame interval).
-
-Construction:
-
-1. A packet is busy when its time in the queue exceeds τ. A busy run is a series of consecutive busy packets.
-2. A busy run of at least W is a standing queue. Each drop of the client's own packet adds [t, t + W].
-3. Intervals closer than W are merged. The client must have at least one packet in the episode.
-4. Grey zone, neither right nor wrong: busy runs between W/2 and W without a drop, and episodes that disappear at 2τ.
-
-Shared queues use all packets; fq_codel uses the client's own sub-queue. Drops always count per client.
-
-Choices in the code that the definition leaves open:
-
-- A busy run ends at min(next packet's dequeue, last busy packet's dequeue + τ). Otherwise a lightly loaded link would count the idle gap.
-- A fixed netem delay on the egress is subtracted per packet. Egresses with loss or jitter are not traced.
-- cake's hash is not reproduced; only the client's own packets are used. dualpi2 is treated as one queue.
-- If the AQM changes during a run, the AQM at t = 0 decides, and the run is flagged.
-
-## GT-H
-
-GT-Q episodes in which at least one frame misses its deadline. The harm time is production time + budget, not the later arrival. Budgets: 600 ms (main), 300 and 1000 ms. A frame the sender dropped is a miss. A frame that never arrived counts only if its deadline is before the end of the client's log.
-
-Do not use the player's `late_us`: its schedule slides after every stall, so it counts far fewer late frames.
-
-## The papers' truths
-
-`truth/gt_flowbot.py` and `truth/gt_hayes.py` run at the end of every testbed and simulation run and write `<run>/gt-flowbot/` and `<run>/gt-hayes/`. By hand:
-
-```bash
-.venv/bin/python truth/gt_flowbot.py RUN [RUN ...] [--out DIR]
-.venv/bin/python truth/gt_hayes.py RUN [RUN ...] [--out DIR]
-.venv/bin/python -m pytest -q truth
+```
+k = min(recv_us, send_us + normal + 100 ms)
 ```
 
-| | gt-flowbot | gt-hayes |
-|---|---|---|
-| Source | Song et al. 2023 §IV-F and the authors' code | Hayes et al. 2020 §VI-B.2 |
-| Signal | mean queue of the last 50 ms | the queue does not empty within 350 ms |
-| Label | the path's largest queue if it has ≥ 50 packets, else none | the stable bottleneck on the path (≥ 50 % of the last 15 intervals), else none |
-| Time step | 5 ms, plus 1.5 s intervals | 350 ms |
+If a frame's `k` is earlier than the previous frame's `k`, use the previous frame's `k`.
 
-On testbed links with a netem delay, the packets waiting out that delay are removed from the queue count (`delay_line_packets` in `meta.json`).
+**4.6 Start an episode.** An episode starts when consecutive late frames last at least 200 ms. Duration = `last send_us − first send_us + frame interval`. The frame interval is the median difference between consecutive `send_us` values. Half a frame interval of tolerance is allowed, so 6 frames at 30 fps are always enough, whatever the timer jitter. The same holds for the clear frames in 4.7.
+`t_onset` = `k` of the first late frame in that run of frames.
 
-**Why FlowBot's truth does not fit low-latency video:** 50 packets is a count, not a delay (about 600 ms at 1 Mb/s, 7 ms at 100 Mb/s). It has no minimum duration, so keyframes create very short episodes. It reads the total queue, which is wrong under fq_codel. It says which queue is larger, not whether the client is delayed. We keep it as a comparison.
+**4.7 End an episode.** The episode ends when consecutive clear frames last at least 200 ms.
+`t_end` = `k` of the first clear frame in that run of frames. This is its arrival time, or the `k` of the frame before it if that is later (4.5). If the run ends first, mark the episode as "open at end".
 
-## Scoring
+**4.8 Label the timeline.**
 
-Decided:
+| Label | When |
+|---|---|
+| **Congested** | From `t_onset` to `t_end` |
+| **Ambiguous** | Outside an episode, from the `k` of an intermediate or late frame to the `k` of the next frame |
+| **Ambiguous** | Server pause: the server produced a frame more than one frame interval (1000/fps ms) after its planned time. The pause lasts from the planned to the real production time |
+| **Not congested** | All remaining time |
 
-- **One scorer** for all experiments: check the run, compute the truth, score detectors, score grouping. No new scorer per experiment (user, 2026-12-25). Not written yet; see [TODO](../TODO.md).
-- **Truth comes from the recording, not from the scenario plan.** A planned event may not congest the link, or may reach only some clients.
-- A detector's alarm is timed when the sender receives the ACK, not when the packet arrived at the client.
-- Report false alarms, precision, recall and delay together. Confidence intervals resample runs, not episodes. Repetitions are shown side by side.
-- Grouping tables show multi-leaf and single-leaf runs separately, next to trivial baselines (all together, all alone).
-- fq_codel and cake: grouping is scored on "same link", i.e. clients constrained together at the same egress.
+If a server pause falls inside an episode, the episode is kept, marked `server_pause`, and reported separately.
 
-Mistakes found in the old scorers (audit of 2026-12-23). The new scorer must avoid them and test for them:
+**4.9 Miss.** If any frame in the episode has `latency > 600 ms` or never arrived, set `miss = 1`. This shows how severe the episode is. It does not change the label.
 
-- An alarm that starts before the onset is not a fast detection. Report four things separately: associated before the onset, new alarm after the onset, already on at the onset, any overlap.
-- Do not set negative delays to zero.
-- An earlier alarm must not hide a later, real alarm in the same episode.
-- An alarm that ended before the onset is not "already on".
-- Keep the state "unknown". It is not "congested".
-- Scale features on the training runs only, never on the held-out run.
-- When alarms are shifted in time for the chance level, an alarm that wraps around the end must not become two alarms.
-- The old GT-Q precision counted grey starts as wrong, although the text said they are ignored.
-- Alarms per episode and false alarms per hour have different counting units. Do not subtract one from the other.
+### Example
 
-Open, to be decided with the user before the scorer is written:
+Normal is 50 ms at 30 fps. Every frame sent from 10.000 s onwards takes 180 ms to arrive. From the frame sent at 12.000 s onwards, latency falls to 70 ms.
 
-- When does a link count as congested, and a client as affected?
-- How early may an alarm start before the onset: 0.5 s or 1 s? The old code disagreed with itself.
-- How are groups scored when only part of a leaf was affected?
+- The increase is 130 ms, so the frames are late. They last longer than 200 ms, so an episode starts.
+- `t_onset = 10.000 + 0.050 + 0.100 = 10.150 s`
+- At 70 ms the increase is 20 ms, so those frames are clear. The first one arrives at 12.070 s, but the last late frame (sent at 11.967 s) is decided only at `11.967 + 0.150 = 12.117 s`. By 4.5, `t_end = 12.117 s`
+- No frame exceeded 600 ms, so `miss = 0`.
 
-Existing scorers, kept until the new one works: `scripts/det_eval.py`, `gt_score.py`, `gt_score_v2.py`, `gtq_score.py`, `grouping_score.py`.
+## 5. Output
+
+One row per episode:
+
+```
+run_id, client_id, t_onset, t_end, normal_ms, max_increase_ms, late_frames, missing_frames, miss, server_pause, open_at_end
+```
+
+For each client, also record its normal latency and the total time spent congested, ambiguous and not congested.
+
+## 6. GT-Q: when and where it is used
+
+**What is GT-Q?** Queue information taken from the router's packet records: the enqueue, dequeue and drop time of every packet. In this spec GT-Q is **validation data**, not a ground truth.
+
+### Where it is and is not used
+
+| Stage | GT-Q |
+|---|---|
+| During the runs | **Recorded**, not used |
+| Choosing thresholds (section 3) | Not used |
+| Producing labels (section 4) | Not used |
+| **Validation table in the paper, after the labels are frozen** | **The only place it is used** |
+| Real systems without router access | Does not exist and is not needed |
+
+The order matters: thresholds and labels are frozen first, and only then is GT-Q opened. If the labels were changed after seeing GT-Q, the validation would no longer be independent.
+
+### Questions it answers
+
+1. **For what share of the episodes labelled congested was the cause really router queueing or drops?**
+2. **How often is delay with another cause labelled congested?** This is measured in runs with deliberately injected random loss or jitter. They are the testbed equivalent of the Wi-Fi limitation.
+3. **How often was there a queue while the label was "not congested"?** This is not an error, because the frames were not delayed. It is reported for information only.
+
+### How an episode is confirmed
+
+A late frame is confirmed if one of these is true:
+
+- **Queue:** The total time its last-arriving packet waited in routers is at least half of the increase. Waiting time per packet = dequeue − enqueue − any delay deliberately added at that link.
+- **Drop:** One of its packets was dropped because a queue was full or by AQM. Deliberately injected loss does not count.
+- **Waiting at the server:** While the frame waited at the server, or before it was discarded there, other packets of the same client waited more than 5 ms in a router or were dropped there. If the frame arrived, its server and router waiting time together must also be at least half of the increase.
+
+An episode is confirmed if at least half of its late frames are confirmed. The 5 ms value is CoDel's target queueing delay ([RFC 8289](https://www.rfc-editor.org/rfc/rfc8289.txt)). "At least half" is a proposal and is also reported at 25% and 75%.
+
+The stream ID shows which frame a packet belongs to. Runs with an invalid router trace are left out of this table but are still labelled. Episodes that pass through a router output without a trace are listed separately as "could not be checked".
+
+### Table for the paper
+
+| Run type | Congested episodes | Confirmed by router | Not confirmed | Could not be checked |
+|---|---|---|---|---|
+| Normal runs | | % | % | % |
+| Injected random loss or jitter | | % | % | % |
+| Per CCA | | % | % | % |
+
+## 7. Experiment rules
+
+- **One QUIC stream per frame.** A loss does not hold back later frames, and the stream ID identifies the frame. Older frames are sent first.
+- **The server logs the stream IDs in every packet**, including retransmissions. This is needed only for the GT-Q validation.
+- **The send queue limit is 500 ms** (15 frames at 30 fps). It is the 600 ms target minus the longest one-way path delay (OWD, 100 ms). The code uses time, not a frame count. The limit is the same for all clients.
+- **When a frame is discarded**, the remaining frames up to the next keyframe are discarded too. The reason is logged: `expired` or `previous_frame_discarded`.
+- **The first 10 seconds and at least 10% of every run are free of congestion.** Otherwise normal is measured too high.
+- **Raw logs are kept.** `send_us`, `recv_us` and discard records are stored for every frame, so labels can be recomputed with other parameters.
+- **Pilot runs come first.** Do a few runs, check the number of episodes per run, fix the parameters, then do the full set.
+
+## 8. Design decisions
+
+| Decision | Reason |
+|---|---|
+| Per flow | One client can be affected while another is not |
+| Client latency only | Broadcasters without router access can use it too |
+| Delay, not queue state | What matters is the effect on playback |
+| Each client's own normal | A distant client is not labelled congested just for being distant, and a constant clock offset cancels out |
+| Milliseconds, not percent | Shows directly how much of the 600 ms budget is lost |
+| All frames for 200 ms | One large keyframe or a single loss does not count as congestion |
+| Start at 100 ms, end at 50 ms | The label does not flicker around one threshold |
+| An "ambiguous" class | Borderline moments are not forced into congested or not congested |
+| GT-Q for validation only | The label is the same in systems without routers, and the paper gains independent evidence |
+
+## 9. Known limitations
+
+- **The cause is unknown.** A frame delayed by a weak Wi-Fi signal is also labelled congested, because two timestamps do not show where the delay happened. The paper should say "network delay that affects playback" and report the share from section 6.
+- **The result depends on the CCA.** Waiting at the server is part of the latency. Label statistics are reported per CCA.
+- **Clocks differ in real broadcasts.** A constant offset cancels when normal is subtracted, but clock drift builds up over a long broadcast. Normal should then be recomputed over a window of a few minutes. Measuring the 600 ms target requires synchronised clocks.
+- **In the testbed, the 600 ms budget starts at `send_us`.** In reality, the time a frame takes to reach the edge also comes out of this budget.
+- **Constantly congested clients.** If more than 90% of a broadcast is congested, normal is measured too high and episodes can be missed.
+
+## 10. Open items
+
+- Final values for the proposals in section 3, after the pilot runs.

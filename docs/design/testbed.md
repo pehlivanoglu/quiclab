@@ -6,7 +6,7 @@ What the emulated scenarios are made of. How to start a run: [README](../README.
 
 ## Sender
 
-- One QUIC connection per client, one stream per GOP, one fixed bitrate per client. No bitrate adaptation.
+- One QUIC connection per client, one stream per frame (older frames first), one fixed bitrate per client. No bitrate adaptation.
 - The sender keeps at most `send_buffer_ms` of video. When the oldest queued frame is older, it drops from that frame to the next keyframe. K8 uses 500 ms; the code default is 1000 ms.
 - Reason: a live sender does not send stale video, and an unlimited queue is not live streaming.
 - Consequence: under long overload part of the video's rate fall is dropped GOPs. This shortens the router queue, and harm shows up as dropped GOPs as well as late frames.

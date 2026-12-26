@@ -82,7 +82,7 @@ class StartupConfig(_StrictBase):
 
 
 class PublisherConfig(_StrictBase):
-    """qvideo-server: live synthetic video, one QUIC stream per GOP."""
+    """qvideo-server: live synthetic video, one QUIC stream per frame."""
 
     listen_port: int = Field(default=4433, ge=_MIN_PORT, le=_MAX_PORT)
     cc_algo: CcAlgo = "bbr"

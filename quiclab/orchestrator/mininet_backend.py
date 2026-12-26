@@ -310,6 +310,7 @@ class MininetBackend:
                 finally:
                     _hand_back_run_dir(run_dir)
             _gtq_health(topology, scenario, record, gtq_on, gtq_tracers, gtq_errors, info)
+            _congestion_truth(run_dir, info)
             _paper_truths(run_dir, info)
             _hand_back_run_dir(run_dir)
         return record
@@ -979,6 +980,17 @@ def _stop_gtq_tracers(tracers: list[router_trace.Tracer]) -> None:
             router_trace.stop(tracer)
     except Exception as e:  # noqa: BLE001
         _log.warning("GT-Q tracer stop failed: %r", e)
+
+
+def _congestion_truth(run_dir: Path, info) -> None:
+    """The congestion labels (truth/congestion.py) into the run folder. A failure is logged and never fails the run."""
+    try:
+        from truth import congestion
+        congestion.write(run_dir)
+        info("*** congestion ground truth written\n")
+    except Exception as e:  # noqa: BLE001 - the labels can be computed again from the logs
+        _log.warning("congestion ground truth failed: %r", e)
+        info(f"*** congestion ground truth failed: {e!r}\n")
 
 
 def _paper_truths(run_dir: Path, info) -> None:

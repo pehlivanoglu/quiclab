@@ -33,7 +33,7 @@ quiclab/
 ├── qvideo/         C++ sender, client and traffic generator (mvfst)
 ├── configs/        topologies, scenarios, capacity traces
 ├── scripts/        K8 suite (reference for the new campaign; plans only), run reader, SBD baselines on a run, trace tools, batch guard, tc probes
-├── truth/          ground truths of the baseline papers
+├── truth/          congestion ground truth, and the ground truths of the baseline papers
 ├── detector/       GCC-based detector (gcc.py)
 ├── baselines/      methods and scenarios of other papers
 ├── simulation/     ns-3 simulation
@@ -87,7 +87,7 @@ Moxygen's original `4b691f3c34f93080626b9a2984fd9e516326b87c` pin then applies.
   wall-clock schedule (`fps`, keyframe every `gop_ms`, I-frame mean =
   `ip_ratio` x P-frame mean, mean-preserving lognormal size noise `size_sigma`,
   deterministic in `seed`). Every client of one rendition and phase gets the
-  same frames. **One QUIC unidirectional stream per GOP.** Frames wait in a
+  same frames. **One QUIC unidirectional stream per frame**, older frames first. Frames wait in a
   sender queue in front of QUIC and are handed over while QUIC's unsent data
   is below one cwnd; a frame older than `send_buffer_ms` (default 1 s of
   media) is dropped with the rest of its GOP and sending resumes at the next
@@ -107,7 +107,7 @@ Moxygen's original `4b691f3c34f93080626b9a2984fd9e516326b87c` pin then applies.
   Measured: 40 clients x 12 Mb/s cost ~0.4 cores in total, <= 4 % per thread.
 - **qvideo-client** (subscriber): requests one fixed rendition on a bidi
   stream (`QV1 <id> <kbps> <phase_ms>`; the server checks it against its
-  ladder), reads GOP streams, simulates playback with a fixed buffer
+  ladder), reads the frame streams, simulates playback with a fixed buffer
   (`buffer_ms`). The first frame plays after the buffer; a late frame stalls
   playback until it arrives.
 - All namespaces share one kernel, so the sender's `CLOCK_REALTIME`
@@ -132,6 +132,8 @@ python -m quiclab validate -c configs/topologies/shared.yaml -s configs/scenario
 python -m quiclab design           # drag/drop topology designer on http://127.0.0.1:8765/
 python -m quiclab run -c configs/topologies/shared.yaml -s configs/scenarios/shared-cross.yaml --vis
 ```
+
+Pilot of the congestion ground truth (six runs, about 13 minutes): `.venv/bin/python scripts/pilot.py --run`. What it contains is described at the top of `scripts/pilot.py`.
 
 ### What `run` does
 
@@ -163,15 +165,16 @@ Tables are CSV; packet traces become Parquet after the run. Every run also gets 
 | `publishers/<pub>/<sub>-owd.csv` | exact one-way delay of the video's own QUIC packets every 5 ms (FlowBot's step; runs before 2026-11-03: 10 ms) (bins of send time, gap-free grid): `packets_sent`, `packets_timed` (with a receive timestamp; the rest were lost or untimed), `owd_min_us` / `owd_mean_us` / `owd_max_us`. Oracle, not an estimate: the client reports each packet's receive time in its ACKs (QUIC ACK receive timestamps, IETF draft-02, 1 us) relative to its connection start, which it sends in its request; both ends share one CLOCK_MONOTONIC. Includes propagation + transmission + queuing. `--owd=false` on the server turns it off. Clients send a QUIC PING every 50 ms (`--ping_ms`): without an ack-eliciting packet the client never retires old ACK ranges, they fill its ACK packets after enough losses and the timestamps stop (runs before this fix: high-rate clients lose OWD coverage mid-run) |
 | `publishers/<pub>/<sub>-owd-est.csv` | sender-side OWD estimate without an oracle, written by `scripts/owd_estimate.py` from `-acks.csv`: RTT sample minus min RTT (forward + reverse queueing), same 5 ms send-time grid as `-owd.csv`, one sample per ACK. Relative only (zero-mean it per window, as FlowBot does) |
 | `publishers/<pub>/<sub>-acks.csv`, `-sent.csv` | per-ACK congestion-detector inputs (RTT sample, delivery rate, BBR estimate, cwnd, inflight, sender backlog, BBR phase, losses) and AppData bytes written |
-| `publishers/<pub>/<sub>-drops.csv` | every frame the sender queue dropped: index, GOP, size, age |
+| `publishers/<pub>/<sub>-drops.csv` | every frame the sender queue dropped: index, GOP, size, age, reason (`expired`, or `previous_frame_discarded` with its GOP) |
 | `clients/<sub>-frames.csv` | every frame received: send/recv time, OWD, lateness vs playback |
 | `clients/<sub>-playback.csv` | goodput, buffer, stalls, mean OWD every `stats_ms` |
 | `router-metrics/<router>/<iface>*.csv` | qdisc counters and queue occupancy (`queue_metrics`) |
 | `traffic/<flow>.csv` | iperf3 per-interval result (converted from iperf3's JSON, which is deleted) |
 | `traffic/<id>-bursts.csv`, `-sent.csv`, `-recv.csv` | PPBP: every burst (offered-load truth); sent bytes and active bursts per 100 ms; received bytes, loss and one-way delay per 100 ms |
 | `router-trace/<iface>-packets.parquet` | GT-Q logging (on by default, see [packet trace](design/packet-trace.md); CSV without pyarrow): one row per packet that left or was dropped by a bottleneck egress qdisc: enqueue / dequeue / drop time (mono ns), drop reason, 5-tuple, length, `skb->hash`, `skb->priority`; `interfaces.csv`, `tracer-counts.csv` |
-| `publishers/<pub>/<sub>-pkts.csv`, `-pktacks.csv` | GT-Q logging: every sent QUIC packet (send time, packet number, size) and every ACK's newly acked packet-number ranges |
+| `publishers/<pub>/<sub>-pkts.csv`, `-pktacks.csv` | GT-Q logging: every sent QUIC packet (send time, packet number, size, streams it carries) and every ACK's newly acked packet-number ranges |
 | `gtq-health.csv`, `host-cpu.csv` | per-run GT-Q logging health (tracer start / stop, lost events, enqueue = dequeue + drops, oversize skbs, inter-dequeue vs ideal, CPU idle, sender match rate, bytes; `gt_q_invalid`) and host CPU idle once per second |
+| `truth/congestion.csv`, `-clients.csv`, `-timeline.csv`, `-params.json` | congestion ground truth per client ([spec](design/ground-truth.md)), written after every run: episodes; normal latency and time per label; the labels over time; the parameters. Other parameters: `python -m truth.congestion RUN --late 200 --out DIR` |
 | `logs/` | stdout/stderr of every process |
 
 Timestamps: `*_us` columns are `CLOCK_REALTIME` microseconds. `*_mono_ns` are

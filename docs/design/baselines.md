@@ -10,7 +10,7 @@ The methods and scenarios of other papers. Code stays in `baselines/<paper>/`; n
 | `baselines/sbd/` | the algorithms DCW, rmcatSBD (RFC 8382) and dcSBD; `sbdfix.py` = corrected versions |
 | `baselines/flowmate/` | FlowMate (delay-correlation grouping); one publisher per run |
 
-The papers' own ground truths (gt-flowbot, gt-hayes) are in [ground-truth.md](ground-truth.md).
+The papers' own ground truths (gt-flowbot, gt-hayes) are described in [ground-truth-obsolete.md](ground-truth-obsolete.md); the code is in `truth/`.
 
 ## Hayes 2020
 

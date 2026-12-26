@@ -2,7 +2,7 @@
 //
 // One connection = one client = one fixed rendition from the ladder. Frames are
 // produced on a wall-clock-aligned live schedule (all clients of one rendition
-// and phase see the same encoder output), one unidirectional stream per GOP.
+// and phase see the same encoder output), one unidirectional stream per frame.
 // The app never waits for the transport: frames are written as they are
 // "encoded", so a congested path builds sender-side backlog like a live encoder.
 
@@ -18,6 +18,7 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 #include <proxygen/httpserver/samples/hq/FizzContext.h>
+#include <quic/priority/HTTPPriorityQueue.h>
 #include <quic/congestion_control/ServerCongestionControllerFactory.h>
 #include <quic/observer/SocketObserverTypes.h>
 #include <quic/server/QuicServer.h>
@@ -38,7 +39,7 @@ DEFINE_int32(port, 4433, "listen UDP port");
 DEFINE_string(cc, "bbr", "mvfst congestion controller (bbr, bbr2, bbr3, copa, cubic, newreno, ...)");
 DEFINE_string(ladder_kbps, "500,1000,2500,5000,8000,12000", "allowed renditions");
 DEFINE_int32(fps, 30, "frames per second");
-DEFINE_int32(gop_ms, 1000, "GOP duration; one QUIC stream per GOP");
+DEFINE_int32(gop_ms, 1000, "GOP duration (keyframe interval)");
 DEFINE_double(ip_ratio, 4.0, "mean I-frame / mean P-frame size");
 DEFINE_double(size_sigma, 0.2, "lognormal sigma of per-frame size noise");
 DEFINE_uint64(seed, 1, "frame size seed");
@@ -381,7 +382,9 @@ class PacketLog : public quic::ManagedObserver {
     pkts_.open(base + "-pkts.csv");
     acks_.open(base + "-pktacks.csv");
     // size: the QUIC packet's encoded bytes (UDP payload).
-    pkts_ << "send_mono_us,pn,size\n";
+    // streams: the streams (one per frame, see <client>-frames.csv) whose bytes the
+    // packet carries, first send or retransmission; ';'-joined, empty without video.
+    pkts_ << "send_mono_us,pn,size,streams\n";
     // ranges: newly acked packet numbers "a-b;c-d" (inclusive), ascending.
     acks_ << "ack_mono_us,ranges\n";
   }
@@ -392,7 +395,15 @@ class PacketLog : public quic::ManagedObserver {
         return;
       }
       pkts_ << monoUs(packet.metadata.time) << ',' << packet.packet.header.getPacketSequenceNum() << ','
-            << packet.metadata.encodedSize << '\n';
+            << packet.metadata.encodedSize << ',';
+      bool first = true;
+      for (const auto& frame : packet.packet.frames) {
+        if (const auto* stream = frame.asWriteStreamFrame()) {
+          pkts_ << (first ? "" : ";") << stream->streamId;
+          first = false;
+        }
+      }
+      pkts_ << '\n';
     });
   }
 
@@ -513,7 +524,9 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     // write_us: when it left the sender queue for QUIC.
     framesCsv_ << "index,keyframe,size,send_us,write_us,stream\n";
     dropsCsv_.open(base + "-drops.csv");
-    dropsCsv_ << "t_us,index,gop,keyframe,size,age_us\n";
+    // reason: expired = older than --send_buffer_ms; previous_frame_discarded = dropped
+    // with its GOP because an earlier frame of it expired.
+    dropsCsv_ << "t_us,index,gop,keyframe,size,age_us,reason\n";
     queue_.emplace(uint64_t(FLAGS_send_buffer_ms) * 1000);
     adapter_.emplace(FLAGS_adapt_x, FLAGS_adapt_floor, double(params_.rateKbps) * 1000.0);
     if (adapter_->enabled()) {
@@ -649,25 +662,25 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     const uint64_t now = qvideo::nowUs();
     for (const auto& f : dropped) {
       dropsCsv_ << now << ',' << f.index << ',' << f.gop << ',' << int(f.keyframe) << ',' << f.size
-                << ',' << now - f.producedUs << '\n';
+                << ',' << now - f.producedUs << ','
+                << (now - f.producedUs > uint64_t(FLAGS_send_buffer_ms) * 1000 ? "expired" : "previous_frame_discarded")
+                << '\n';
     }
     droppedFrames_ += dropped.size();
     droppedSinceWrite_ += dropped.size();
   }
 
   bool writeFrame(const qvideo::QueuedFrame& f) {
-    if (f.keyframe) {
-      if (stream_) {
-        (void)sock_->writeChain(*stream_, quic::Buf::create(0), true);
-      }
-      auto id = sock_->createUnidirectionalStream();
-      if (id.hasError()) {
-        finish("cannot open GOP stream");
-        return false;
-      }
-      stream_ = *id;
-    } else if (!stream_) {
-      return true;  // every session starts at a keyframe, so this never happens
+    // One stream per frame: a loss holds back only its own frame. Streams are sent in
+    // frame order (lower order first, not interleaved), retransmissions included.
+    auto id = sock_->createUnidirectionalStream();
+    if (id.hasError()) {
+      finish("cannot open frame stream");
+      return false;
+    }
+    if (sock_->setStreamPriority(*id, quic::HTTPPriorityQueue::Priority(3, false, uint32_t(f.index))).hasError()) {
+      finish("cannot set stream priority");
+      return false;
     }
     qvideo::FrameHeader h;
     h.keyframe = f.keyframe ? 1 : 0;
@@ -682,14 +695,14 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     std::memset(buf->writableData(), 0, h.size);
     std::memcpy(buf->writableData(), &h, sizeof(h));
     buf->append(h.size);
-    if (sock_->writeChain(*stream_, std::move(buf), false).hasError()) {
+    if (sock_->writeChain(*id, std::move(buf), true).hasError()) {
       finish("write failed");
       return false;
     }
     appBytes_ += h.size;
     droppedSinceWrite_ = 0;
     framesCsv_ << f.index << ',' << int(h.keyframe) << ',' << h.size << ',' << h.sendUs << ','
-               << qvideo::nowUs() << ',' << *stream_ << '\n';
+               << qvideo::nowUs() << ',' << *id << '\n';
     return true;
   }
 
@@ -781,7 +794,6 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
   qvideo::Schedule schedule_;
   uint64_t nextIndex_{0};
   uint64_t appBytes_{0};
-  std::optional<StreamId> stream_;
   std::unique_ptr<folly::AsyncTimeout> frameTimer_;
   std::unique_ptr<folly::AsyncTimeout> statsTimer_;
   std::unique_ptr<folly::AsyncTimeout> pumpTimer_;

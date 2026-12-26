@@ -7,8 +7,10 @@ dependency-upgrade and mixed-version checks. No root or Docker is required.
 import csv
 import os
 from pathlib import Path
+import random
 import socket
 import subprocess
+import threading
 import time
 from typing import get_args
 
@@ -101,3 +103,81 @@ def test_video_and_telemetry(cc, tmp_path):
         rows(server_dir / f"{client_id}-sent.csv")
         owd = rows(server_dir / f"{client_id}-owd.csv")
         assert sum(int(row["packets_timed"]) for row in owd) > 0
+
+
+class Link(threading.Thread):
+    """UDP relay in front of the server: rate limit, 50 ms tail-drop queue and random loss towards the client."""
+
+    def __init__(self, server_port, mbps, loss):
+        super().__init__(daemon=True)
+        self.a, self.b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+        self.a.bind(("127.0.0.1", 0))
+        self.b.connect(("127.0.0.1", server_port))
+        for s in (self.a, self.b):
+            s.setblocking(False)
+        self.port, self.rate, self.loss, self.on = self.a.getsockname()[1], mbps * 1e6 / 8, loss, True
+
+    def run(self):
+        rng, client, queue, busy = random.Random(1), None, [], 0.0
+        while self.on:
+            now = time.monotonic()
+            for source in (self.a, self.b):
+                try:
+                    while True:
+                        data, addr = source.recvfrom(2048)
+                        if source is self.a:
+                            client = addr
+                            self.b.send(data)
+                        elif rng.random() >= self.loss and busy - now < 0.05:
+                            busy = max(busy, now) + len(data) / self.rate
+                            queue.append((busy, data))
+                except (BlockingIOError, ConnectionRefusedError):
+                    pass
+            while queue and queue[0][0] <= now:
+                self.a.sendto(queue.pop(0)[1], client)
+            time.sleep(0.0005)
+
+
+def test_one_stream_per_frame_on_a_narrow_lossy_link(tmp_path):
+    """2.5 Mb/s of video over 1.8 Mb/s with 1 % loss: every frame has its own stream, older frames go first, and the
+    packet and discard logs say which frame is which."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    log = (tmp_path / "server.log").open("w")
+    server = subprocess.Popen([str(SERVER), "--host=127.0.0.1", f"--port={port}", "--cc=cubic", "--workers=1", "--pkt_log",
+                               "--send_buffer_ms=500", f"--out_dir={tmp_path / 's'}", "--logtostderr=1"], stdout=log, stderr=log)
+    link = Link(port, 1.8, 0.01)
+    try:
+        time.sleep(1)
+        link.start()
+        subprocess.run([str(CLIENT), "--host=127.0.0.1", f"--port={link.port}", "--id=c", "--duration_s=8", "--rate_kbps=2500",
+                        f"--out_dir={tmp_path / 'c'}"], check=True, timeout=20, capture_output=True)
+    finally:
+        link.on = False
+        server.terminate()
+        server.wait(timeout=10)
+        log.close()
+    sent, got = rows(tmp_path / "s" / "c-frames.csv"), rows(tmp_path / "c" / "c-frames.csv")
+    stream = {r["stream"]: int(r["index"]) for r in sent}
+    assert len(stream) == len(sent) > 50, "one stream per frame"
+    # every packet's streams are known frames, every delivered frame was carried by packets
+    carried, first = {}, {}
+    for r in rows(tmp_path / "s" / "c-pkts.csv"):
+        for s in filter(None, r["streams"].split(";")):
+            if s in stream:
+                carried[stream[s]] = carried.get(stream[s], 0) + int(r["size"])
+                first.setdefault(stream[s], int(r["send_mono_us"]))
+    size = {int(r["index"]): int(r["size"]) for r in sent}
+    assert all(carried[int(r["index"])] >= size[int(r["index"])] for r in got)
+    order = sorted(first, key=lambda i: (first[i], i))
+    assert order == sorted(order), "a newer frame started before an older one"
+    # a discarded group: first frame expired; younger ones went with it
+    drops = rows(tmp_path / "s" / "c-drops.csv")
+    assert {r["reason"] for r in drops} == {"expired", "previous_frame_discarded"}
+    assert all((r["reason"] == "expired") == (int(r["age_us"]) > 500000) for r in drops)
+    heads = {}
+    for r in drops:
+        heads.setdefault(r["gop"], r["reason"])
+    assert set(heads.values()) == {"expired"}
+    assert not {int(r["index"]) for r in drops} & set(size), "a frame is either sent or discarded"
