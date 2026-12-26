@@ -3,6 +3,4 @@
 ns-3.48/
 # Pinned clones of picoquic / picoquic-ns3 / picotls (commits in README.md "Pins") and picoquic's build.
 third_party/
-# QUIC simulation outputs (B2 sets, scaling runs).
-runs/
 __pycache__/

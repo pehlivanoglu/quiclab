@@ -1,6 +1,5 @@
 """GT-Q router tracer output: parsing, pairing traps, identity, sender matching, health."""
 
-import os
 import sys
 from pathlib import Path
 
@@ -357,23 +356,25 @@ def test_health_logging_off(tmp_path):
     assert values["gt_q_invalid"] == 0 and values["gtq_logging"] == 0 and "off" in line
 
 
-def test_traced_interfaces_on_the_detector_topologies():
+def _shared():
+    """configs shared.yaml: pub - router - switch - sub-a..d, router - sub-ctrl; the shared link has 6 Mb/s, 100 packets"""
     from quiclab.config.scenario import load_scenario
     from quiclab.config.schema import load_topology
+    t = load_topology(ROOT / "configs/topologies/shared.yaml")
+    return t, load_scenario(ROOT / "configs/scenarios/shared-cross.yaml", t)
+
+
+def test_traced_interfaces():
     from quiclab.orchestrator.mininet_backend import gtq_trace_interfaces
-    base = ROOT / ".runs/old/ip4/2026-11-08_det-base/det-burstcap-pfifo-r1"
-    if not base.exists():
-        pytest.skip("campaign data not present")
-    t = load_topology(base / "topology.yaml")
-    s = load_scenario(base / "scenario.yaml", t)
+    t, s = _shared()
     # router -> switch and router -> sub-ctrl (delay-only netem, subtracted offline);
     # router -> pub carries no subscriber's forward traffic; pub -> router is the publisher's egress
-    assert gtq_trace_interfaces(t, s) == {"pub": [("pub-eth0", ("pub", "router"))],
-                                          "router": [("router-eth1", ("router", "switch")),
-                                                     ("router-eth3", ("router", "sub-ctrl"))]}
+    traced = gtq_trace_interfaces(t, s)
+    assert {hop for _, hop in traced["pub"]} == {("pub", "router")}
+    assert {hop for _, hop in traced["router"]} == {("router", "switch"), ("router", "sub-ctrl")}
     # netem loss on an egress excludes it (the loss would look like queue drops)
     s.links[1].forward.loss_pct = 1.0
-    assert ("router-eth1", ("router", "switch")) not in gtq_trace_interfaces(t, s)["router"]
+    assert {hop for _, hop in gtq_trace_interfaces(t, s)["router"]} == {("router", "sub-ctrl")}
 
 
 def test_bpftrace_script_present_and_uses_the_planned_tracepoints():
@@ -387,20 +388,14 @@ def test_bpftrace_script_present_and_uses_the_planned_tracepoints():
 
 
 def test_bdp_queue_limit_option_off_by_default_and_derived_when_set():
-    from quiclab.config.scenario import load_scenario
-    from quiclab.config.schema import load_topology
     from quiclab.orchestrator.mininet_backend import bdp_queue_limit, initial_shaping_commands
-    base = ROOT / ".runs/old/ip4/2026-11-08_det-base/det-burstcap-pfifo-r1"
-    if not base.exists():
-        pytest.skip("campaign data not present")
-    t = load_topology(base / "topology.yaml")
-    s = load_scenario(base / "scenario.yaml", t)
+    t, s = _shared()
     assert s.router_queue("router").queue_limit_bdp is None
     assert any("pfifo limit 100" in cmd for _, cmd in initial_shaping_commands(t, s))
     forward, _ = s.initial_link("router", "switch")
-    # 17.5 Mb/s x 100 ms (sub-d: 2 x (5 + 45) ms) / 12000 bit = 145.8 -> 146 packets per BDP
-    assert bdp_queue_limit(t, s, ("router", "switch"), forward, 1.0) == 146
-    assert bdp_queue_limit(t, s, ("router", "switch"), forward, 1.5) == 219
+    # 6 Mb/s x 120 ms (sub-d: 2 x (10 + 50) ms) / 12000 bit = 60 packets per BDP
+    assert bdp_queue_limit(t, s, ("router", "switch"), forward, 1.0) == 60
+    assert bdp_queue_limit(t, s, ("router", "switch"), forward, 1.5) == 90
 
 
 def test_health_attached_tracer_that_saw_nothing_is_invalid(tmp_path):

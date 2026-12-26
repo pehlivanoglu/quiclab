@@ -100,10 +100,6 @@ class PublisherConfig(_StrictBase):
     # Sender queue in front of QUIC, in media time: a frame older than this is
     # dropped with the rest of its GOP (GOP-aware head drop). 0 = unlimited.
     send_buffer_ms: int = Field(default=1000, ge=0, le=60_000)
-    # K5-sender CC-driven rate adaptation: video rate = min(nominal, adapt_x * CC estimate), floored at
-    # adapt_floor * nominal. 0 = off (default; the server is then started with the same arguments as before).
-    adapt_x: float = Field(default=0.0, ge=0, le=2)
-    adapt_floor: float = Field(default=0.3, gt=0, le=1)
     # QUIC worker threads (one EventBase each); unset: one per subscriber.
     workers: int | None = Field(default=None, gt=0, le=256)
 
@@ -196,7 +192,7 @@ class TrafficConfig(_StrictBase):
         return self
 
 
-# ── links (Containernet-only shaping) ──────────────────────────────────────
+# ── links (shaping) ──────────────────────────────────────
 
 
 class DirectionSpec(_StrictBase):
@@ -210,7 +206,7 @@ class DirectionSpec(_StrictBase):
     jitter_distribution: Literal["uniform", "normal", "pareto", "paretonormal", "truncnormal"] | None = None
     # Keep packet order under jitter: netem otherwise releases packets by their own
     # send time and reorders them (35-63 % of a 2.5 Mbit/s flow at 5-20 ms jitter,
-    # scripts/netem_order_probe.sh, 2026-11-11). A pfifo child does not prevent it on
+    # measured 2026-11-11). A pfifo child does not prevent it on
     # this kernel; a netem `rate` far above the link does (no packet leaves before its
     # predecessor), at the price of a FIFO-like delay law: higher mean, lower and
     # time-correlated spread.
@@ -328,7 +324,6 @@ class TopologyConfig(_StrictBase):
                         f"node id {nid!r} reused: already declared as a "
                         f"{all_nodes[nid]}"
                     )
-                all_nodes[nid] = kind
                 all_nodes[nid] = kind
 
         for sid, s in self.subscribers.items():
@@ -449,14 +444,6 @@ class TopologyConfig(_StrictBase):
         return self
 
     # ── helpers for downstream code ─────────────────────────────────────────
-
-    def link_for(self, a: str, b: str) -> LinkSpec | None:
-        """Return the link between two nodes, regardless of ordering, or None."""
-        wanted = tuple(sorted([a, b]))
-        for link in self.links:
-            if link.canonical_key() == wanted:
-                return link
-        return None
 
     def subscribers_of(self, pid: str) -> list[str]:
         return [sid for sid, s in self.subscribers.items() if s.connects_to == pid]

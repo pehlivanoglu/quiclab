@@ -5,7 +5,7 @@
 quiclab.runtime.node_loopback_ips (10.99.0.1-254) and traffic_route_ips (10.100.0.i / 10.101.0.i) refuse more
 than 254 entries. The simulation only uses these addresses as labels (plan.txt, router-trace rows, GT-Q flow
 match); they are never assigned to an ns-3 interface (links use 10.0.0.0 - 10.98.255.0, quicsim.cc). The frozen
-tools (scripts/gtq.py, v3_stimuli, v4_checks) import the two functions from quiclab.runtime at call time, so
+tools import the two functions from quiclab.runtime at call time, so
 patching the module attributes covers them without changing any frozen file.
 
     import scale_ext      # before plan / scoring code runs; idempotent

@@ -21,9 +21,7 @@ _IMAGE = "quiclab:latest"
 _VIS_HOST = "127.0.0.1"
 _VIS_PORT = 8765
 _IN_CONTAINER_ENV = "QUICLAB_IN_CONTAINER"
-# Pinned as a git submodule: the last upstream main commit whose
-# build/deps/github_hashes pins all of folly/fizz/wangle/mvfst/proxygen.
-_MOXYGEN_DIR = _PROJECT_ROOT / "deps" / "moxygen"
+
 
 @click.group(help="Run plain-QUIC synthetic video topologies from YAML in one Mininet container.")
 @click.option(

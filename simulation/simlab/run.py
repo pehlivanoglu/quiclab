@@ -3,7 +3,7 @@
 
     python3 simulation/simlab/run.py <testbed run dir> <sim run dir> --seed N
 
-Launch batches of these through scripts/batch_guard.py (auto --session sim --cores 1); this
+Simulation runs go to .sim-runs/. Launch batches through simulation/batch_guard.py (--cores 1); this
 script itself runs one simulation on one core. Post-processing writes what the testbed
 writes at teardown: gtq-health.csv (quiclab.router_trace.health, unchanged), plus
 sim/meta.json (wall time, peak memory, output size) for the stage reports.
@@ -130,11 +130,11 @@ def main(argv: list[str]) -> None:
 
 
 def paper_truths(run_dir: Path) -> None:
-    """gt-flowbot and gt-hayes (quiclab/truth) into the run folder (user decision 2026-12-17: every run).
+    """gt-flowbot and gt-hayes (evaluation/truth) into the run folder (user decision 2026-12-17: every run).
     A failure is reported and never fails the run."""
     try:
         sys.path.insert(0, str(HERE.parents[1]))
-        from truth import gt_flowbot, gt_hayes
+        from evaluation.truth import gt_flowbot, gt_hayes
         gt_flowbot.write(run_dir)
         gt_hayes.write(run_dir)
     except Exception as e:  # noqa: BLE001 - the simulation itself is complete; report and go on

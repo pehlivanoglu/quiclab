@@ -17,7 +17,7 @@ from quiclab.exceptions import ConfigError
 
 _log = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_STATIC_ROOT = _PROJECT_ROOT / "visualizer"
+_STATIC_ROOT = Path(__file__).resolve().parent / "web"
 _EXAMPLES_ROOT = _PROJECT_ROOT / "configs" / "topologies"
 _MAX_REQUEST_BYTES = 1024 * 1024
 _STATIC_FILES = {

@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 import csv
+import hashlib
 import json
 import time
 
@@ -40,10 +41,6 @@ PAIRS = [
     ("single.yaml", "single-step.yaml"),
     ("shared.yaml", "shared-cross.yaml"),
     ("cc-sweep.yaml", "aqm-cc-sweep.yaml"),
-    ("flowbot-like.yaml", "flowbot-load-070.yaml"),
-    ("flowbot-like.yaml", "flowbot-load-080.yaml"),
-    ("flowbot-like.yaml", "flowbot-load-090.yaml"),
-    ("flowbot-like.yaml", "flowbot-load-100.yaml"),
 ]
 
 
@@ -254,8 +251,15 @@ class _FakeNode:
 
     def cmd(self, command: str) -> str:
         self.commands.append(command)
+        if command.startswith("ip -o link show dev "):
+            return f"2: x: <UP> link/ether {self.mac(command.split()[-1])} brd ff:ff:ff:ff:ff:ff"
         marker = "__QUICLAB_COMMAND_STATUS__"
         return f"\n{marker}0\n" if marker in command else ""
+
+
+    @staticmethod
+    def mac(iface: str) -> str:
+        return "02:" + ":".join(f"{b:02x}" for b in hashlib.md5(iface.encode()).digest()[:5])
 
 
 class _FakeNet:
@@ -283,6 +287,12 @@ def test_configure_network_routes_and_shapes(tmp_path: Path) -> None:
     pub = "\n".join(net.get("pub").commands)
     assert f"ip route replace {record.loopback_ips['sub-a']}/32" in pub
     assert "master br0" in "\n".join(net.get("switch").commands)
+    # Every neighbour's address is fixed, with the MAC of the neighbour's own interface: no ARP during a run.
+    owner = {ip.split("/")[0]: iface for ips in record.node_iface_ips.values() for iface, ip in ips if ip}
+    for nid, peers in addressed_links(topology)[1].items():
+        for ip, iface in peers.values():
+            wanted = f"ip neigh replace {ip} lladdr {_FakeNode.mac(owner[ip])} dev {iface} nud permanent"
+            assert any(c.startswith(wanted) for c in net.get(nid).commands), (nid, wanted)
     # Cross traffic is pinned to its declared route via alias addresses.
     assert "10.101.0.1/32" in "\n".join(net.get("traffic-tx").commands)
 
@@ -431,7 +441,7 @@ def test_cross_traffic_enters_at_a_router_not_through_a_switch(topo_file: str) -
         assert route.path[1] in topo.routers, f"{topo_file} route {name}"
 
 
-@pytest.mark.parametrize("topo,scenario", [("flowbot-like.yaml", "flowbot-load-100.yaml"), ("shared.yaml", "shared-cross.yaml")])
+@pytest.mark.parametrize("topo,scenario", [("shared.yaml", "shared-cross.yaml")])
 def test_switch_ports_are_faster_than_the_router_egress_feeding_them(topo: str, scenario: str) -> None:
     t = load_topology(TOPOLOGIES / topo)
     sc = load_scenario(CONFIGS / "scenarios" / scenario, t)

@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -397,6 +398,7 @@ class MininetBackend:
             node = net.get(nid)
             for cmd in route_commands(nid, hops[nid], record.loopback_ips, neighbor_addrs.get(nid, {})):
                 node.cmd(cmd)
+        _fix_neighbours(net, record, neighbor_addrs)
         # Forced forward paths (subscriber `path`): the subscriber's /32 along its path.
         for sid, sub in topology.subscribers.items():
             if sub.path is None:
@@ -568,8 +570,6 @@ def _launch_publishers(net, topology: TopologyConfig, record: RunRecord, start_u
             f"--workers={workers}",
             f"--start_unix_us={start_unix_us}",
             f"--send_buffer_ms={publisher.send_buffer_ms}",
-            *([f"--adapt_x={publisher.adapt_x}", f"--adapt_floor={publisher.adapt_floor}"]
-              if publisher.adapt_x > 0 else []),
             f"--out_dir={out_dir}",
             *(["--pkt_log=true"] if pkt_log else []),
             *pause_argv(topology, scenario, pid),
@@ -983,9 +983,9 @@ def _stop_gtq_tracers(tracers: list[router_trace.Tracer]) -> None:
 
 
 def _congestion_truth(run_dir: Path, info) -> None:
-    """The congestion labels (truth/congestion.py) into the run folder. A failure is logged and never fails the run."""
+    """The congestion labels (evaluation/truth/congestion.py) into the run folder. A failure is logged and never fails the run."""
     try:
-        from truth import congestion
+        from evaluation.truth import congestion
         congestion.write(run_dir)
         info("*** congestion ground truth written\n")
     except Exception as e:  # noqa: BLE001 - the labels can be computed again from the logs
@@ -994,10 +994,10 @@ def _congestion_truth(run_dir: Path, info) -> None:
 
 
 def _paper_truths(run_dir: Path, info) -> None:
-    """gt-flowbot and gt-hayes (quiclab/truth) into the run folder (user decision 2026-12-17: every run).
+    """gt-flowbot and gt-hayes (evaluation/truth) into the run folder (user decision 2026-12-17: every run).
     A failure is logged and never fails the run."""
     try:
-        from truth import gt_flowbot, gt_hayes
+        from evaluation.truth import gt_flowbot, gt_hayes
         gt_flowbot.write(run_dir)
         gt_hayes.write(run_dir)
         info("*** paper ground truths written: gt-flowbot, gt-hayes\n")
@@ -1209,6 +1209,25 @@ def client_facing_router_interfaces(topology: TopologyConfig, router_id: str) ->
         if reachable & receivers:
             result.append(iface)
     return result
+
+
+def _fix_neighbours(net, record: RunRecord, neighbor_addrs: dict[str, dict[str, tuple[str, str]]]) -> None:
+    """Write every neighbour's MAC address by hand, so that no node ever has to ask for it. ARP requests share the queue with
+    the traffic: under overload several in a row were dropped, and the link carried nothing for a second (2026-12-25)."""
+    macs = {}
+    for nid in neighbor_addrs:
+        for iface, address in record.node_iface_ips[nid]:
+            out = net.get(nid).cmd(f"ip -o link show dev {iface}")
+            found = re.search(r"link/ether ([0-9a-f:]{17})", out or "")
+            if not found:
+                raise OrchestratorError(f"{nid}: no MAC address for {iface}: {(out or '').strip()!r}")
+            macs[address.split("/")[0]] = found.group(1)
+    for nid, peers in neighbor_addrs.items():
+        for ip, iface in peers.values():
+            cmd = f"ip neigh replace {ip} lladdr {macs[ip]} dev {iface} nud permanent"
+            status, out = _node_command_status(net.get(nid), cmd)
+            if status:
+                raise OrchestratorError(f"{nid}: {cmd!r} failed: {out or f'exit {status}'}")
 
 
 def _node_command_status(node, command: str) -> tuple[int, str]:

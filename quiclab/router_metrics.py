@@ -45,7 +45,7 @@ CSV_FIELDS = (
 
 # Per-flow classes of a multi-queue leaf (fq_codel, cake), one row per pinned
 # class the dump lists and per other class with a backlog at the sample, into `<output>-flows.csv` when `--flows` maps
-# pinned flow ids to clients (docs/per-flow-queue-counters.md). Unpinned
+# pinned flow ids to clients (docs/design/per-flow-queue-counters.md). Unpinned
 # classes (cross traffic, hashed) are written too, with an empty flow, so the
 # number of backlogged flows (the fair-share divisor) is known per sample.
 FLOW_CSV_FIELDS = ("timestamp_mono_ns", "class", "flow", "qlen_packets", "backlog_bytes", "drops")

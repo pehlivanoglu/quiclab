@@ -8,11 +8,3 @@ class ConfigError(QuiclabError):
 
 class OrchestratorError(QuiclabError):
     pass
-
-
-class RunNotFoundError(QuiclabError):
-    pass
-
-
-class RunAlreadyExistsError(QuiclabError):
-    pass

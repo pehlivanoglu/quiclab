@@ -1,7 +1,10 @@
 .runs/
+.sim-runs/
+.batch-slot
 .venv/
 qvideo/build*/
 __pycache__/
 .pytest_cache/
-shadow/build/
-reports/
+
+# papers are copyrighted: local copies only
+docs/papers/

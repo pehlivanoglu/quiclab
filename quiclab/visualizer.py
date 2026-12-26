@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -15,12 +14,12 @@ from urllib.parse import unquote, urlparse
 from pydantic import ValidationError
 
 from quiclab.config.scenario import RouterQueue
-from quiclab.config.schema import AqmKind, DirectionSpec, TopologyConfig, load_topology
+from quiclab.config.schema import AqmKind, DirectionSpec, TopologyConfig
 from quiclab.exceptions import OrchestratorError
 from quiclab.runtime import edge_interfaces
 
 _log = logging.getLogger(__name__)
-_STATIC_ROOT = Path(__file__).resolve().parents[1] / "visualizer"
+_STATIC_ROOT = Path(__file__).resolve().parent / "web"
 _STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -330,10 +329,6 @@ class VisualizerHTTPServer(ThreadingHTTPServer):
             stale = any(snapshot_status(c) == "stale" for c in connections)
             return {"status": "stale" if stale else "ok", "connections": connections}
         return {"status": "unavailable", "reason": "no metrics for this node"}
-
-
-def make_server(*, config_path: str | Path, host: str, port: int) -> VisualizerHTTPServer:
-    return VisualizerHTTPServer((host, port), load_topology(config_path))
 
 
 def read_last_row(path: Path) -> dict[str, object] | None:

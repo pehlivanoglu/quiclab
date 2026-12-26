@@ -2,8 +2,8 @@
 # Configure and build ns-3.48 with only the modules quicsim needs, plus quicsim itself.
 # Launch it through the batch guard (it needs a CPU slot), from quiclab/:
 #
-#   python3 scripts/batch_guard.py auto --session sim --what "ns-3 build" \
-#       --cores 1 --expect HH:MM -- nice -n 19 bash simulation/build_ns3.sh
+#   python3 simulation/batch_guard.py --what "ns-3 build" \
+#       --cores 1 -- nice -n 19 bash simulation/build_ns3.sh
 #
 # JOBS (default 1) is the number of compiler jobs; it must match --cores.
 set -euo pipefail
@@ -20,8 +20,8 @@ fi
 # Our program lives in simulation/ns3/quicsim; ns-3 builds it as a scratch subdirectory.
 ln -sfn ../../../ns3/quicsim "$NS3/scratch/quicsim"
 
-# The changes to ns-3 (patches/README.md): applied once, idempotent; the build refuses an unpatched tree.
-# patches/dropped/ is not applied (patch 2, mvfst drain mark: no effect, dropped 2026-11-19).
+# The changes to ns-3 (docs/design/simulation.md): applied once, idempotent; the build refuses an unpatched tree.
+# Patch 2 (mvfst drain mark) had no effect and was dropped 2026-11-19: a tree that still has it is refused.
 for P in "$HERE"/patches/*.patch; do
   if patch -d "$NS3" -p1 -N --dry-run -s < "$P" > /dev/null 2>&1; then patch -d "$NS3" -p1 -N -s < "$P"; fi
 done

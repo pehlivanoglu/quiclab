@@ -215,7 +215,7 @@ def _aqm_name(
     return f"{aqm.value}{limit}{mark}"
 
 
-# Per-client flow pinning on multi-queue AQMs (docs/specs/per-flow-queue-counters.md):
+# Per-client flow pinning on multi-queue AQMs (docs/design/per-flow-queue-counters.md):
 # each subscriber gets a fixed fq_codel / cake flow, so router-metrics can read
 # its own queue from the class dump. Ids 0x301.. stay within fq_codel's 1024
 # flows; tc reads class minors as hex, so they are always rendered with :x.

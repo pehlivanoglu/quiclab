@@ -63,11 +63,6 @@ def main(argv: list[str]) -> None:
         opt("--ack", want)
         argv += ["--ack", want]
     binary_qack = "picoquic" if qack == "picoquic" else "plan"
-    # frozen.py keys the tick cache by <parent folder name>/<run name>: a QUIC run set lives in a folder named
-    # quic-*, so its ticks can never be taken for (or overwrite) those of a TCP or testbed run of the same name.
-    pos = [a for a in argv if not a.startswith("--")]
-    if len(pos) < 2 or not Path(pos[1]).resolve().parent.name.startswith("quic-"):
-        sys.exit("QUIC runs go in a folder named quic-* (tick-cache key, simlab/frozen.py)")
     real_run = subprocess.run
 
     class Shim:   # run.py's subprocess, with the transport options appended to the simulator's command line

@@ -47,7 +47,6 @@ ETH_HLEN = 14
 QUIC_OVERHEAD_BYTES = 42
 # Sender-log matches below this share of a flow's router packets are not trusted:
 # t_obs falls back to the config method (a) for that flow.
-MATCH_TRUST = 0.95
 MATCH_LOOKAHEAD = 256        # sender packets skipped at most per router packet (loss before the router)
 MATCH_MAX_DELAY_US = 2_000_000
 NOHIT_GRACE_NS = 1_000_000_000  # nohit dequeues in the tracer's first second: enqueued before attach

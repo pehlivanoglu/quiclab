@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+sys.path[:0] = [str(ROOT), str(ROOT / "experiments" / "k8")]
 import k8_suite as k8  # noqa: E402
 from quiclab import recording as R  # noqa: E402
 
@@ -45,7 +45,7 @@ def fake(monkeypatch, script):
         if what != "crash":
             make(kdir / p.name, holes=[(20, 21)] if what == "bad" else ())
         return what != "crash"
-    monkeypatch.setattr(k8.v4, "run_one", run_one)
+    monkeypatch.setattr(k8.P, "run_one", run_one)
     return calls
 
 

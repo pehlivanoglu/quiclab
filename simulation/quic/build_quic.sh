@@ -3,8 +3,8 @@
 # tree (simulation/third_party/ns-3.48), its patches, simlab and their binaries are never read for writing.
 # Launch through the batch guard, from quiclab/:
 #
-#   python3 scripts/batch_guard.py auto --session sim --what "picoquic-ns3 build" \
-#       --cores 1 --expect HH:MM -- nice -n 19 bash simulation/quic/build_quic.sh
+#   python3 simulation/batch_guard.py --what "picoquic-ns3 build" \
+#       --cores 1 -- nice -n 19 bash simulation/quic/build_quic.sh
 #
 # JOBS (default 1) is the number of compiler jobs; it must match --cores. TARGET (default quicsimq; "picoquic" =
 # the module only).
