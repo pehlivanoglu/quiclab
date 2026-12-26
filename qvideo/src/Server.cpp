@@ -6,8 +6,8 @@
 // The app never waits for the transport: frames go to QUIC as they are
 // "encoded", so a congested path builds sender-side backlog like a live encoder.
 // There is no queue in front of QUIC. A frame of which no byte has left
-// within --send_buffer_ms is cancelled in QUIC (stream reset). Every frame counts by
-// itself; the dependency of P-frames on earlier frames is not modelled.
+// within --send_buffer_ms is cancelled in QUIC (stream reset), and after that time a
+// frame that has left once is not sent again. Every frame counts by itself; the dependency of P-frames on earlier frames is not modelled.
 
 #include "Common.h"
 
@@ -47,7 +47,7 @@ DEFINE_double(size_sigma, 0.2, "lognormal sigma of per-frame size noise");
 DEFINE_uint64(seed, 1, "frame size seed");
 DEFINE_int32(stats_ms, 50, "sender CC stats sampling interval");
 DEFINE_int32(workers, 1, "QUIC worker threads (one EventBase each)");
-DEFINE_int32(send_buffer_ms, 500, "a frame of which no byte has left within this time is cancelled; 0 = never");
+DEFINE_int32(send_buffer_ms, 500, "after this time a frame is cancelled if no byte of it has left, and not sent again if all have; 0 = never");
 DEFINE_uint64(start_unix_us, 0, "stream start (CLOCK_REALTIME us) shared by all clients; 0 = now");
 DEFINE_string(out_dir, "/tmp/qvideo-server", "per-connection logs");
 DEFINE_bool(record_acks, true, "write per-ACK detector inputs (<client>-acks.csv, -sent.csv)");
@@ -474,12 +474,44 @@ class PacketLog : public quic::ManagedObserver {
   std::vector<quic::PacketNum> pns_;
 };
 
+// Which of the watched streams had a packet declared lost. mvfst closes a stream that is
+// not resent as soon as its other bytes are acknowledged, so the stream itself cannot tell.
+class LossWatch : public quic::ManagedObserver {
+ public:
+  LossWatch() : quic::ManagedObserver(EventSetBuilder().enable(Events::lossEvents).build()) {}
+
+  void packetLossDetected(quic::QuicSocketLite*, const LossEvent& event) noexcept override {
+    for (const auto& packet : event.lostPackets) {
+      for (const auto& [id, _] : packet.packetMetadata.detailsPerStream) {
+        if (auto it = lost_.find(id); it != lost_.end()) {
+          it->second = true;
+        }
+      }
+    }
+  }
+  void watch(StreamId id) { lost_.emplace(id, false); }
+  // Ends the watch.
+  bool lost(StreamId id) {
+    auto it = lost_.find(id);
+    const bool lost = it != lost_.end() && it->second;
+    if (it != lost_.end()) {
+      lost_.erase(it);
+    }
+    return lost;
+  }
+
+ private:
+  std::map<StreamId, bool> lost_;
+};
+
 struct Frame {
   uint64_t index;
   bool keyframe;
   uint32_t size;
   uint64_t producedUs;
   StreamId stream{0};
+  bool noResend{false};         // past the limit with every byte sent: lost bytes are not sent again
+  uint64_t lossesBefore{0};     // the stream's losses at that moment
 };
 
 class Session : public quic::QuicSocket::ConnectionSetupCallback,
@@ -561,10 +593,12 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     // send_us: when the frame was produced and handed to QUIC (carried to the client for OWD).
     framesCsv_ << "index,keyframe,size,send_us,stream\n";
     dropsCsv_.open(base + "-drops.csv");
-    // Frames cancelled because no byte of them had left within --send_buffer_ms.
-    dropsCsv_ << "t_us,index,keyframe,size,age_us,stream\n";
+    // Frames cancelled after --send_buffer_ms. sent 0: no byte had left; 1: a packet of it was lost.
+    dropsCsv_ << "t_us,index,keyframe,size,age_us,stream,sent\n";
     appLimited_ = std::make_shared<AppLimitedLog>(base);
     sock_->addObserver(appLimited_);
+    lossWatch_ = std::make_shared<LossWatch>();
+    sock_->addObserver(lossWatch_);
     if (FLAGS_record_acks) {
       // Sender-side backlog: bytes not yet on the wire.
       acks_ = std::make_shared<AckRecorder>(base, FLAGS_owd ? request_->recvBasisUs : 0, [this] {
@@ -659,39 +693,65 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     scheduleFrame();
   }
 
-  // Give up every frame that has waited longer than the limit without a byte sent. A
-  // frame that has started is finished: on a link that stays too slow every frame would
-  // otherwise be cancelled halfway and almost none would arrive (measured 2026-12-25:
-  // 26 of 571 frames instead of 268, 2.5 Mb/s of video on 1.2 Mb/s).
+  // Frames older than the limit:
+  //  - no byte sent: cancelled;
+  //  - partly sent: finished, because on a link that stays too slow every frame would
+  //    otherwise be cut halfway and almost none would arrive (measured 2026-12-25: 26 of
+  //    571 frames instead of 268, 2.5 Mb/s of video on 1.2 Mb/s);
+  //  - every byte sent once: nothing is sent again. The bytes on the way may still
+  //    complete it; the frame is cancelled only when one of them is lost. (Cancelling at
+  //    once could throw away a frame that has arrived but was not read yet.)
   void expireFrames() {
     const uint64_t now = qvideo::nowUs();
     const uint64_t limit = uint64_t(FLAGS_send_buffer_ms) * 1000;
-    dropDelivered();
     std::deque<Frame> keep;
     while (!live_.empty() && now - live_.front().producedUs > limit) {
-      const Frame f = live_.front();
+      Frame f = live_.front();
       live_.pop_front();
       const auto* stream = sock_->getState()->streamManager->findStream(f.stream);
       if (!stream) {
-        continue;  // delivered
+        closed(f, now);
+        continue;
       }
-      if (stream->nextOffsetToWrite() > 0) {
+      const bool sent = stream->nextOffsetToWrite() > 0;
+      if (sent && !stream->hasSentFIN()) {
         keep.push_back(f);
         continue;
       }
-      // The code tells the client which frame it is: no header has left to say so.
+      if (sent && !f.noResend && !stream->hasLoss()) {
+        if (sock_->setStreamRetransmissionDisabled(f.stream, true).hasError()) {
+          finish("cannot stop resending frame " + std::to_string(f.index));
+          return;
+        }
+        f.noResend = true;
+        f.lossesBefore = stream->streamLossCount;
+        lossWatch_->watch(f.stream);
+      }
+      if (sent && !stream->hasLoss() && stream->streamLossCount == f.lossesBefore) {
+        keep.push_back(f);
+        continue;
+      }
+      // The code tells the client which frame it is: its header may not have arrived.
       if (sock_->resetStream(f.stream, quic::ApplicationErrorCode(f.index)).hasError()) {
         finish("cannot cancel frame " + std::to_string(f.index));
         return;
       }
-      logDrop(f, now);
+      (void)lossWatch_->lost(f.stream);
+      logDrop(f, now, sent);
     }
     live_.insert(live_.begin(), keep.begin(), keep.end());
   }
 
-  // mvfst removes a stream once every byte of it is acknowledged.
-  void dropDelivered() {
+  // mvfst has closed the frame's stream: every byte is acknowledged, or lost and not resent.
+  void closed(const Frame& f, uint64_t now) {
+    if (lossWatch_->lost(f.stream)) {
+      logDrop(f, now, true);
+    }
+  }
+
+  void dropClosed() {
     while (!live_.empty() && !sock_->getState()->streamManager->findStream(live_.front().stream)) {
+      closed(live_.front(), qvideo::nowUs());
       live_.pop_front();
     }
   }
@@ -701,9 +761,9 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     return sock_->getState()->flowControlState.sumCurStreamBufferLen;
   }
 
-  void logDrop(const Frame& f, uint64_t now) {
+  void logDrop(const Frame& f, uint64_t now, bool sent) {
     dropsCsv_ << now << ',' << f.index << ',' << int(f.keyframe) << ',' << f.size << ',' << now - f.producedUs << ','
-              << f.stream << '\n';
+              << f.stream << ',' << int(sent) << '\n';
     ++droppedFrames_;
   }
 
@@ -752,7 +812,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
         : 0;
     const uint64_t minRtt = info.maybeMinRtt ? info.maybeMinRtt->count() : 0;
     const uint64_t t = qvideo::nowUs();
-    dropDelivered();
+    dropClosed();
     const uint64_t oldestAge = live_.empty() ? 0 : t - live_.front().producedUs;
     std::ostringstream row;
     row << t << ',' << quic::congestionControlTypeToString(info.congestionControlType) << ','
@@ -820,6 +880,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
   std::shared_ptr<OwdRecorder> owd_;
   std::shared_ptr<PacketLog> pktLog_;
   std::shared_ptr<AppLimitedLog> appLimited_;
+  std::shared_ptr<LossWatch> lossWatch_;
   std::string requestBuf_;
   std::optional<qvideo::Request> request_;
   qvideo::VideoParams params_;

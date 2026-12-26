@@ -264,6 +264,11 @@ struct SendLog {
       sent5 << "t_us,sent_bytes\n";
     }
   }
+  ~SendLog() {
+    if (binBytes || binErrors) {  // the last bin, cut short by the end
+      sent << qvideo::nowUs() << ',' << active << ',' << offeredMbps << ',' << binBytes << ',' << binErrors << '\n';
+    }
+  }
 
   void advance(uint64_t now) {
     while (next < steps.size() && start + steps[next].first <= now) {
@@ -471,6 +476,9 @@ int runSend() {
       binBytes = binErrors = 0;
     }
   }
+  if (binBytes || binErrors) {  // the last bin, cut short by the end
+    sent << qvideo::nowUs() << ',' << active << ',' << offeredMbps << ',' << binBytes << ',' << binErrors << '\n';
+  }
   return 0;
 }
 
@@ -567,6 +575,9 @@ int runSalvo() {
   }
   for (auto& t : threads) {
     t.join();
+  }
+  if (const uint64_t total = sentBytes.load(); total > lastBytes) {  // the last bin
+    sent << qvideo::nowUs() << ',' << active.load() << ",0," << (total - lastBytes) << ",0\n";
   }
   std::ofstream rows(FLAGS_out + "-flows.csv");
   rows << "index,start_us,bytes,connect_us,done_us,sent_bytes,error\n";

@@ -191,12 +191,20 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
   // The sender cancelled a frame; the reset code is its index.
   void readError(StreamId id, QuicError e) noexcept override {
     if (const auto* index = e.code.asApplicationErrorCode()) {
-      cancelled_.insert(*index);
+      giveUp(*index);
     }
     streams_.erase(id);
   }
 
  private:
+  // A frame that will not come. Counted here and not by Playback, which moves past it
+  // only once every older frame has arrived or been cancelled.
+  void giveUp(uint64_t index) {
+    if (checked_ && index > first_ && !settled_.count(index) && cancelled_.insert(index).second) {
+      ++skipped_;
+    }
+  }
+
   void onFrame(const qvideo::FrameHeader& h, uint64_t now) {
     const int64_t late = playback_.onFrame(h.index, now, missingBefore(h));
     const uint64_t owd = now > h.sendUs ? now - h.sendUs : 0;
@@ -216,11 +224,11 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
     uint64_t low = h.index;
     settled_.insert(h.index);
     const uint64_t old = kLostMs * uint64_t(FLAGS_fps) / 1000;
-    checked_ = checked_ ? checked_ : h.index;
+    if (!checked_) {
+      checked_ = first_ = h.index;
+    }
     for (; checked_ + old < h.index; ++checked_) {
-      if (!settled_.count(checked_)) {
-        cancelled_.insert(checked_);
-      }
+      giveUp(checked_);
     }
     if (!cancelled_.empty()) {
       const uint64_t first = *cancelled_.begin();
@@ -248,7 +256,7 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
     std::ostringstream row;
     row << now << ',' << frames_ << ',' << bytes_ << ',' << uint64_t(goodput) << ','
         << playback_.bufferUs(now) / 1000 << ',' << playback_.stalls() << ','
-        << playback_.stallUs() / 1000 << ',' << owdMs << ',' << playback_.skipped() << '\n';
+        << playback_.stallUs() / 1000 << ',' << owdMs << ',' << skipped_ << '\n';
     playCsv_ << row.str();
     playCsv_.flush();
     framesCsv_.flush();
@@ -266,6 +274,8 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
   std::map<StreamId, std::string> streams_;
   static constexpr uint64_t kLostMs = 2000;
   uint64_t checked_{0};           // frames below this one are settled or cancelled
+  uint64_t first_{0};             // the first frame received
+  uint64_t skipped_{0};           // frames given up
   std::set<uint64_t> settled_;    // frames received or cancelled
   std::set<uint64_t> cancelled_;  // frames reset by the sender, playback not yet told
   qvideo::Playback playback_;
