@@ -1,6 +1,6 @@
 # Ground truths and scoring
 
-> **Old (user, 2026-12-25):** The congestion ground truth will be written from scratch. Only gt-flowbot and gt-hayes (`truth/`) are still computed. The code was removed; it is in git at `985546a` (`git show 985546a:<path>`). This page is kept as a source for the new version.
+> **Old (user, 2026-12-25):** The congestion ground truth will be written from scratch. Only gt-flowbot and gt-hayes (`evaluation/truth/`) are still computed. The code was removed; it is in git at `985546a` (`git show 985546a:<path>`). This page is kept as a source for the new version.
 
 How we decide whether a client was really congested, and how a detector is scored. Written 2026-12-25 from the code and from spec v1.2 (2026-11-12). It replaces spec v1.2; the old text is in git (`git show 9c25e4f:docs/ground-truth-and-scoring-spec-v1.2.md`).
 
@@ -11,7 +11,7 @@ How we decide whether a client was really congested, and how a detector is score
 | **GT-L** (latency) | Do the client's frames arrive late for a sustained time? | client frame delay | **main truth** (user, 2026-12-22); `scripts/gt3.py` with source B |
 | GT-Q (queue) | Does the queue on the path fail to drain? | per-packet router trace | side truth; `scripts/gtq.py` |
 | GT-H (harm) | Do frames miss the playback deadline? | client frame log + GT-Q | side truth; `scripts/gtq.py` |
-| gt-flowbot, gt-hayes | the baseline papers' own truths | router queue samples | computed for every run; `truth/` |
+| gt-flowbot, gt-hayes | the baseline papers' own truths | router queue samples | computed for every run; `evaluation/truth/` |
 | GT1 (standing queue), GT2 (demand ≥ capacity) | older queue truths | router counters | to be removed (user, 2026-12-25); still computed after every run |
 
 GT-L is the main truth because GT-Q and GT1 mark too many short episodes.
@@ -71,12 +71,12 @@ Do not use the player's `late_us`: its schedule slides after every stall, so it 
 
 ## The papers' truths
 
-`truth/gt_flowbot.py` and `truth/gt_hayes.py` run at the end of every testbed and simulation run and write `<run>/gt-flowbot/` and `<run>/gt-hayes/`. By hand:
+`evaluation/truth/gt_flowbot.py` and `evaluation/truth/gt_hayes.py` run at the end of every testbed and simulation run and write `<run>/gt-flowbot/` and `<run>/gt-hayes/`. By hand:
 
 ```bash
-.venv/bin/python truth/gt_flowbot.py RUN [RUN ...] [--out DIR]
-.venv/bin/python truth/gt_hayes.py RUN [RUN ...] [--out DIR]
-.venv/bin/python -m pytest -q truth
+.venv/bin/python evaluation/truth/gt_flowbot.py RUN [RUN ...] [--out DIR]
+.venv/bin/python evaluation/truth/gt_hayes.py RUN [RUN ...] [--out DIR]
+.venv/bin/python -m pytest -q evaluation/truth
 ```
 
 | | gt-flowbot | gt-hayes |

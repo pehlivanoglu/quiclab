@@ -6,24 +6,25 @@ Decisions, working rules and facts that the code does not show. Newest decisions
 
 | Date | Decision |
 |---|---|
+| 2026-12-25 | Repository layout (user): `experiments/` starts runs, `evaluation/` reads them (truth, detector, baselines). Testbed runs are in `.runs/`, simulation runs in `.sim-runs/`. Removed code is in git at `6ddd358`. The capacity traces (`configs/traces/`) and the old ground-truth page stay for now. |
 | 2026-12-25 | Our own detectors (shadow, cusum and their variants) are no longer used. What stays: the GCC-based detector and the detectors of other papers. |
 | 2026-12-25 | Our own grouping algorithms (ECG, SETS, NPR, v2, HDBSCAN) are no longer used. What stays: the baselines of other papers. |
 | 2026-12-25 | After the pilot (user): the first 3 s of every connection are not labelled (`STARTUP`); no CUBIC with random loss and no Copa with jitter in the main campaign. |
-| 2026-12-25 | Pilot of the congestion ground truth (`scripts/pilot.py`, `.runs/2026-12-25_1932_gt-pilot`), 6 sound recordings, 129 episodes before the 3 s rule, all found again by a separate calculation. In p1, p2, p3 and p6 all 44 expected client-events were labelled, 90 % load never was, and ctrl only at the start of p6. Most of the delay is at the sender (waiting and resending), not in router queues. A 150 ms burst at 300 % gives episodes of 0.3-3 s, except with CUBIC and the 100 ms queue. BBRv2 ProbeRTT (window cut for about 0.25 s) gave two short episodes without congestion. p5 (CUBIC, 1 % loss) and most of p4 (Copa, jitter) are congested all the time, so their normal latency is wrong. |
+| 2026-12-25 | Pilot of the congestion ground truth (`experiments/pilot.py`, `.runs/2026-12-25_1932_gt-pilot`), 6 sound recordings, 129 episodes before the 3 s rule, all found again by a separate calculation. In p1, p2, p3 and p6 all 44 expected client-events were labelled, 90 % load never was, and ctrl only at the start of p6. Most of the delay is at the sender (waiting and resending), not in router queues. A 150 ms burst at 300 % gives episodes of 0.3-3 s, except with CUBIC and the 100 ms queue. BBRv2 ProbeRTT (window cut for about 0.25 s) gave two short episodes without congestion. p5 (CUBIC, 1 % loss) and most of p4 (Copa, jitter) are congested all the time, so their normal latency is wrong. |
 | 2026-12-25 | Scenarios are designed so that every client has enough calm time to measure its normal latency; the Hayes scenarios will be changed a little for this too (user). |
 | 2026-12-25 | Longest one-way path delay in the new scenarios: 100 ms (user). With the 500 ms sender queue limit this gives the 600 ms target. Mild scenarios will be reviewed and reduced. |
-| 2026-12-25 | Congestion ground truth defined by the user and implemented: [spec](design/ground-truth.md), `truth/congestion.py`. Per client, from frame latency only; GT-Q only validates it after the labels are frozen. The decision time never goes back, also at the end of an episode. Six frames at 30 fps always fill the 200 ms. A server pause is a frame produced more than 1000/fps ms late. The sender now opens one QUIC stream per frame, so new recordings are not comparable with older ones. |
+| 2026-12-25 | Congestion ground truth defined by the user and implemented: [spec](design/ground-truth.md), `evaluation/truth/congestion.py`. Per client, from frame latency only; GT-Q only validates it after the labels are frozen. The decision time never goes back, also at the end of an episode. Six frames at 30 fps always fill the 200 ms. A server pause is a frame produced more than 1000/fps ms late. The sender now opens one QUIC stream per frame, so new recordings are not comparable with older ones. |
 | 2026-12-25 | K8 is no longer run, but its scenario code is kept as the starting point for the new campaign. The user writes the congestion ground truth and the scenarios from scratch. The old code (own detectors and grouping, older campaigns, GT1, GT2, GT3 / GT-L, GT-Q, scorers) was removed; it is in git at `985546a`. Old design: [ground truth](design/ground-truth-obsolete.md), [experiment matrix](design/experiment-matrix.md). |
 | 2026-12-25 | One scorer for all experiments. Truth comes from the recording, not from the scenario plan. No code written for a single report. |
 | 2026-12-25 | All documentation is in `docs/`: one README, one TODO, one NOTES, and design pages. |
 | 2026-12-25 | All recordings of the K8 campaign were deleted by the user. |
 | 2026-12-21 | Random loss is 1 % only. The 12 ABR runs are skipped: the sender has no ABR. |
-| 2026-12-17 | Baselines, emulation, simulation and our own solution stay in separate folders. Baseline code goes only into `baselines/<paper>/`. |
+| 2026-12-17 | Baselines, emulation, simulation and our own solution stay in separate folders. Baseline code goes only into `evaluation/baselines/<paper>/`. |
 
 ## Working rules
 
 - The user starts all testbed runs, simulation batches and heavy analysis.
-- While an emulation run is in progress: no analysis batch and no simulation. Batches run between runs, through `scripts/batch_guard.py`.
+- While an emulation run is in progress: no analysis batch and no simulation. Batches run between runs, through `simulation/batch_guard.py`.
 - A batch may use all cores but 2. State its cores and peak memory before it starts. The machine has 62 GB; simulation may use up to 45 GB.
 - Python is `.venv/bin/python`, version 3.12 or newer.
 - Do not edit code that a running campaign uses.
@@ -65,7 +66,7 @@ Quote none of these numbers in the paper without a new run. They say what to exp
 
 ### GCC-based detector
 
-The detector is libwebrtc's delay-based overuse detector with default values (`detector/gcc.py`). Call it that, not "GCC": there is no rate control.
+The detector is libwebrtc's delay-based overuse detector with default values (`evaluation/detector/gcc.py`). Call it that, not "GCC": there is no rate control.
 
 - **Alarm time.** Time an alarm when the ACK reaches the sender. Older GCC delays used the arrival at the client and are too early by the return path (10–73 ms, by RTT).
 - **It marks starts, not duration.** An alarm lasts 0.3 s at the median and covers 5–6 % of the congested time. A separate rule must hold the alarm.

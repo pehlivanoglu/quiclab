@@ -6,24 +6,41 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 
 ## 1. Rewrite (user writes these from scratch)
 
-- [ ] Congestion ground truth ([spec](design/ground-truth.md), `truth/congestion.py`): fix the proposed values after the pilot runs, without looking at GT-Q
+- [ ] Congestion ground truth ([spec](design/ground-truth.md), `evaluation/truth/congestion.py`): fix the proposed values after the pilot runs, without looking at GT-Q
 - [ ] GT-Q validation table (section 6 of the spec), only after the labels are frozen
+- [ ] Sender rule (user, 2026-12-25; the user adds it): when a connection stops being app-limited, lower the video bitrate. Reason: BBRv2 sometimes cuts its own window, the frames then wait in the sender, and the client is labelled congested although the network is not (section 2). Open points:
+  - how much to lower the bitrate, how long to wait first, and when to raise it again
+  - the rule also acts in real congestion: the clients then send less, so episodes become shorter or disappear. Compare the labels with and without it on the same scenario
+  - today every client has one fixed bitrate. The sender already logs `app_limited` for every ACK (`<client>-acks.csv`). An earlier rate adaptation (`qvideo/src/Adapt.h`, share of the congestion controller's estimate) is in git at `6ddd358`
 - [ ] New scenarios: longest one-way path delay is 100 ms (user, 2026-12-25). 50 of the 137 K8 runs go up to 150 ms (D3, D5): shorten them
-- [ ] New scenarios: review the mild ones and reduce them. Small queues (pfifo50, CoDel, PIE) cannot add 100 ms on their own, so these runs may have no episode
+- [ ] New scenarios: review the mild ones and reduce them. What the pilot showed (p1, p2, p3, p6; one event of each kind per run, 40 and 60 Mb/s links, so a first indication only):
+
+  | Event | Frame delay above normal | Labelled congested | Use |
+  |---|---|---|---|
+  | 90 % load, 5 s | 16-26 ms | never | only as a "no congestion" case, a few are enough |
+  | 130 % load, 6 s (UDP) | 105-1070 ms | every client behind the link | main congestion case |
+  | 8 TCP flows, 6 s (p6 only) | 157-348 ms, no frame discarded | every client behind the link | milder congestion case |
+  | Client's own link below its video rate, 5 s | 525-1289 ms | only that client | single-client case |
+  | 300 % load for 150 ms | 90-337 ms | 0.3-3 s; not with CUBIC and the 100 ms queue | borderline case |
+
+  Not tested: loads between 90 % and 130 %. Try 100 %, 110 % and 120 % before choosing the levels. Leave at least 10 s after an event: the longest episode went on for 9 s after it (CUBIC, 8 Mb/s client)
 - [ ] New scenarios: no CUBIC with random loss, no Copa with jitter in the main campaign (user, 2026-12-25, after the pilot; both are congested all the time). K8 rows to change: CUBIC with loss L06 L07; Copa with jitter M008 M012 M026 M038 M040 M043 M053 M056 M062 M073 F08 F10 J03 L01 (A10 A12: ABR, not run)
 - [ ] New scenarios: leave every client enough calm time (more than 10 % of the run), otherwise its normal latency is measured too high and episodes are missed. Check `ambiguous_s` and `clear_s` in `truth/congestion-clients.csv` of the pilot runs. Too little: lower the loss or the bitrate
-- [ ] Hayes scenarios (`baselines/hayes-2020/scenarios.py`): change them a little so that they have enough calm time too. In an old smoke run the clients were congested 86-93 % of the time. List every difference from the paper in [baselines](design/baselines.md)
-- [ ] Scenarios and the campaign runner, starting from K8 (`scripts/k8_suite.py` with `v3_suite.py` and `v4_suite.py`). K8 can still make its plans (`--plan-only`), but not run: its checks after each run used the removed truths. Remove it when the new campaign works. Worth taking over: a bad recording (`quiclab/recording.py`) is moved out and recorded once more, and three bad ones in a row stop the campaign.
+- [ ] Hayes scenarios (`evaluation/baselines/hayes-2020/scenarios.py`): change them a little so that they have enough calm time too. In an old smoke run the clients were congested 86-93 % of the time. List every difference from the paper in [baselines](design/baselines.md)
+- [ ] Scenarios and the campaign runner, starting from K8 (`experiments/k8/`). Remove it when the new campaign works. Worth taking over: a bad recording (`quiclab/recording.py`) is moved out and recorded once more, and three bad ones in a row stop the campaign.
 - [ ] One scorer for all experiments: `python -m scoring <run or campaign>`
 
 ## 2. Before the first campaign
 
+- [ ] Congestion truth, BBRv2: short episodes without congestion in the network. The sender cuts its window to about half (probably ProbeRTT), and a keyframe then waits in the sender; no loss, smoothed RTT below 1.2 x minimum. 14 of 43 episodes in the K8 `e-tcp` check run, 18 of 66 in `e-mix`, 9 of 75 in `e-hjoin`, 0 of 20 with CUBIC. The sender rule in section 1 is meant to solve this; check these counts again after it
+- [ ] FlowBot scenario capacity-60Mbps in the testbed: every bottleneck is overloaded from start to end, 25-26 of 37 clients have no normal latency (two runs), so the congestion truth cannot label them. Same problem as Hayes (section 1)
+- [ ] `flowmate.py` refuses a run with more than one server (Hayes)
 - [ ] Read them: health checks, no sending pauses, no lost trace events, new queue limit in place
 - [ ] Check the load of tcp and web events
 
 ## 3. Detector and baselines
 
-- [ ] GCC-based detector: `detector/gcc.py` is only the algorithm. Add the reader for a run, with alarms timed at the ACK's arrival at the sender, and tests. The hold rules are on `grouping-v2` (`analysis/scripts/persistence`).
+- [ ] GCC-based detector: `evaluation/detector/gcc.py` is only the algorithm. Add the reader for a run, with alarms timed at the ACK's arrival at the sender, and tests. The hold rules are on `grouping-v2` (`analysis/scripts/persistence`).
 - [ ] User decides: unit of the variability and the distance limit in Hayes's clustering. The paper gives neither ([baselines](design/baselines.md)).
 - [ ] Controlled pairs, same path: Copa with and without jitter; synchronised and shifted keyframes
 - [ ] User decides: Copa limits itself on jitter paths. Keep mvfst's default or try `copaUseRttStanding`?
@@ -31,8 +48,8 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 
 ## 4. Code
 
-- [ ] `baselines/papersim/test_papersim.py::test_plan_unchanged_for_simulator_plans` fails: it needs a deleted run
-- [ ] Correct code comments that name moved or removed pages (`shaping.py`, `router_metrics.py`, `sbd_baselines.py`, `requirements.txt`, `batch_guard.py`)
+- [ ] `evaluation/baselines/run_reader.py`: a client that leaves and joins again has a second set of files (`<client>_2-*`), which the baselines do not read
+- [ ] Comments in the simulator sources (`simulation/ns3/quicsim`, `quicsimq`, `simlab/plan.py`) name removed pages. Correct them with the next rebuild, because the build identity is a hash of the sources
 
 ## 5. Later
 

@@ -1,20 +1,21 @@
 # Paper baselines
 
-The methods and scenarios of other papers. Code stays in `baselines/<paper>/`; nothing of ours goes in there.
+The methods and scenarios of other papers. Code stays in `evaluation/baselines/<paper>/`; nothing of ours goes in there.
 
 | Folder | What it is |
 |---|---|
-| `baselines/hayes-2020/` | scenarios of Hayes et al. 2020 (RFC 8382 style detection), emulation and simulation |
-| `baselines/flowbot-2023/` | scenarios of FlowBot (Song et al. 2023), simulation |
-| `baselines/papersim/` | the QUIC simulation both use, and pooled scoring |
-| `baselines/sbd/` | the algorithms DCW, rmcatSBD (RFC 8382) and dcSBD; `sbdfix.py` = corrected versions |
-| `baselines/flowmate/` | FlowMate (delay-correlation grouping); one publisher per run |
+| `evaluation/baselines/hayes-2020/` | scenarios of Hayes et al. 2020 (RFC 8382 style detection), emulation and simulation |
+| `evaluation/baselines/flowbot-2023/` | scenarios of FlowBot (Song et al. 2023), simulation |
+| `evaluation/baselines/papersim/` | the QUIC simulation both use |
+| `evaluation/baselines/run_reader.py` | reads a recorded run for the methods |
+| `evaluation/baselines/sbd/` | the algorithms DCW, rmcatSBD (RFC 8382) and dcSBD; `sbdfix.py` = corrected versions |
+| `evaluation/baselines/flowmate/` | FlowMate (delay-correlation grouping); one publisher per run |
 
-The papers' own ground truths (gt-flowbot, gt-hayes) are described in [ground-truth-obsolete.md](ground-truth-obsolete.md); the code is in `truth/`.
+The papers' own ground truths (gt-flowbot, gt-hayes) are described in [ground-truth-obsolete.md](ground-truth-obsolete.md); the code is in `evaluation/truth/`.
 
 ## Hayes 2020
 
-Hayes et al., *Online Identification of Groups of Flows Sharing a Network Bottleneck*, IEEE/ACM ToN 2020. [Paper](../../papers/Online_Identification_of_Groups_of_Flows_Sharing_a_Network_Bottleneck.pdf). Everything for this baseline (code, configs, data, runs) lives in `baselines/hayes-2020/`.
+Hayes et al., *Online Identification of Groups of Flows Sharing a Network Bottleneck*, IEEE/ACM ToN 2020. [Paper](../papers/Online_Identification_of_Groups_of_Flows_Sharing_a_Network_Bottleneck.pdf). Everything for this baseline (code, configs, data, runs) lives in `evaluation/baselines/hayes-2020/`.
 
 Scope: the paper's emulation (Section VI-A, TEACUP testbed) and simulation (Section VI-B, NS-2) experiments. The NorNet Internet experiment (VI-C) is out of scope.
 
@@ -23,11 +24,11 @@ Scope: the paper's emulation (Section VI-A, TEACUP testbed) and simulation (Sect
 From `quiclab/`:
 
 ```bash
-.venv/bin/python baselines/hayes-2020/scenarios.py list
-.venv/bin/python baselines/hayes-2020/scenarios.py validate
-.venv/bin/python -m pytest -q baselines/hayes-2020/test_scenarios.py
-.venv/bin/python baselines/hayes-2020/scenarios.py smoke Hayes-2020-TEACUP-1bdp-reverse    # 40 s (user starts)
-.venv/bin/python baselines/hayes-2020/scenarios.py run Hayes-2020-TEACUP-1bdp-reverse      # 400 s (user starts)
+.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py list
+.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py validate
+.venv/bin/python -m pytest -q evaluation/baselines/hayes-2020/test_scenarios.py
+.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py smoke Hayes-2020-TEACUP-1bdp-reverse    # 40 s (user starts)
+.venv/bin/python evaluation/baselines/hayes-2020/scenarios.py run Hayes-2020-TEACUP-1bdp-reverse      # 400 s (user starts)
 ```
 
 | Item | Paper | Here |
@@ -41,18 +42,18 @@ From `quiclab/`:
 | Duration | Fig. 2 spans 50-400 s | 400 s. |
 | Ground truth | probed queue sizes | router queue samples every 5 ms on all routers; `membership.yaml` lists the flows of A, B, C, C-reverse. |
 
-Each server sees only its own two flows: SBD has to run per server (the analysis pipeline reads one publisher per run; a per-server reader is still to be written here).
+Each server sees only its own two flows: the detector input is per server (the methods read each client's files from its own server, see [below](#sbd-on-the-baselines)).
 
 ### NS-2 simulation (Figs. 3-8), QUIC simulation
 
-Runs in the project's QUIC simulation through `baselines/papersim` (several servers, forced paths, Tmix TCP replay). From `quiclab/`:
+Runs in the project's QUIC simulation through `evaluation/baselines/papersim` (several servers, forced paths, Tmix TCP replay). From `quiclab/`:
 
 ```bash
-.venv/bin/python baselines/hayes-2020/sim.py list                       # 18 settings
-.venv/bin/python baselines/hayes-2020/sim.py prepare CASE [--seed N]    # plan folder configs/sim/<case>/s<seed> (no run)
-.venv/bin/python baselines/hayes-2020/sim.py commands CASE [--seed N]   # papersim command (user starts it)
-.venv/bin/python baselines/hayes-2020/sim.py check CASE [--seed N]      # after a run: frames, Tmix, queues per episode
-.venv/bin/python -m pytest -q baselines/hayes-2020/                     # TEACUP + simulation tests
+.venv/bin/python evaluation/baselines/hayes-2020/sim.py list                       # 18 settings
+.venv/bin/python evaluation/baselines/hayes-2020/sim.py prepare CASE [--seed N]    # plan folder configs/sim/<case>/s<seed> (no run)
+.venv/bin/python evaluation/baselines/hayes-2020/sim.py commands CASE [--seed N]   # papersim command (user starts it)
+.venv/bin/python evaluation/baselines/hayes-2020/sim.py check CASE [--seed N]      # after a run: frames, Tmix, queues per episode
+.venv/bin/python -m pytest -q evaluation/baselines/hayes-2020/                     # TEACUP + simulation tests
 ```
 `--smoke`: 150 s plans (first episode only).
 
@@ -71,21 +72,21 @@ Runs in the project's QUIC simulation through `baselines/papersim` (several serv
 
 ## FlowBot 2023
 
-Song et al., *FlowBot: A Learning-Based Co-bottleneck Flow Detector for Video Servers*, 2023. [Paper](../../papers/FlowBot_A_Learning-Based_Co-bottleneck_Flow_Detector_for_Video_Servers.pdf). Everything for this baseline lives in `baselines/flowbot-2023/`, plus the shared `baselines/papersim/`.
+Song et al., *FlowBot: A Learning-Based Co-bottleneck Flow Detector for Video Servers*, 2023. [Paper](../papers/FlowBot_A_Learning-Based_Co-bottleneck_Flow_Detector_for_Video_Servers.pdf). Everything for this baseline lives in `evaluation/baselines/flowbot-2023/`, plus the shared `evaluation/baselines/papersim/`.
 
 Scope: the paper's ns-3 simulation test sets (Section VI-B, Table V, Figs. 3-8). The real-world experiments (Section VI-C: GCP / CloudLab / GENI, iperf, DASH, partial bottlenecks) are out of scope. The paper has no emulation experiment.
 
 ### Use (from `quiclab/`)
 
 ```bash
-.venv/bin/python baselines/flowbot-2023/sim.py list                        # 55 settings
-.venv/bin/python baselines/flowbot-2023/sim.py prepare [CASE ...] [--seed N]
-.venv/bin/python baselines/flowbot-2023/sim.py commands [CASE ...] [--seed N] [--cc bbr1]   # user starts the runs
-.venv/bin/python baselines/flowbot-2023/sim.py check CASE [--seed N]        # after a run
-.venv/bin/python -m pytest -q baselines/flowbot-2023/test_scenarios.py
+.venv/bin/python evaluation/baselines/flowbot-2023/sim.py list                        # 55 settings
+.venv/bin/python evaluation/baselines/flowbot-2023/sim.py prepare [CASE ...] [--seed N]
+.venv/bin/python evaluation/baselines/flowbot-2023/sim.py commands [CASE ...] [--seed N] [--cc bbr1]   # user starts the runs
+.venv/bin/python evaluation/baselines/flowbot-2023/sim.py check CASE [--seed N]        # after a run
+.venv/bin/python -m pytest -q evaluation/baselines/flowbot-2023/test_scenarios.py
 ```
 
-Plans: `configs/sim/<case>/s<seed>/`. Runs: `runs/quic-sim/<case>-s<seed>-<cc>/`. The paper aggregates 4 runs per setting (seeds 1-4).
+Plans: `configs/sim/<case>/s<seed>/`. Runs: `.sim-runs/flowbot-2023/<case>-s<seed>-<cc>/`. The paper aggregates 4 runs per setting (seeds 1-4).
 
 ### Settings
 
@@ -115,19 +116,20 @@ Source of every value: the paper, and where the paper is silent the authors' rel
 
 ### Other files
 
-- `scenarios.py`: the plans (also for the native ns-3 TCP runner `network.cc`: TCP flows instead of video, used for reference only; buffers 16 MB, MSS 1448 since 2026-12-17).
+- `scenarios.py`: the plans.
+- `third_party/`: two files of the authors' generator, the source of our values ([origin](simulation.md#third-party-sources)); not imported.
 - `mininet.py`: export of a plan to QuicLab's topology / scenario format (used by `sim.py`).
 
 ## papersim: QUIC simulation for both papers
 
-Shared by `baselines/hayes-2020` and `baselines/flowbot-2023`. It runs paper scenarios in the project's QUIC simulation (picoquic over ns-3) with three additions the simulator does not have: several video servers, forced per-flow paths, and TCP PPBP background bursts. Nothing under `simulation/` is written; the simulator's code is used as it is now.
+Shared by `evaluation/baselines/hayes-2020` and `evaluation/baselines/flowbot-2023`. It runs paper scenarios in the project's QUIC simulation (picoquic over ns-3) with three additions the simulator does not have: several video servers, forced per-flow paths, and TCP PPBP background bursts. Nothing under `simulation/` is written; the simulator's code is used as it is now.
 
 ### How it stays consistent with the simulator
 
 - **C++:** `build.py` generates `build/papersim.cc` from `simulation/quic/quicsimq/quicsimq.cc` on every build and adds `papersim_ext.h` through 10 small source edits. Each edit must match exactly once, so a simulator change at one of those places stops the build with a message. Video sender, QUIC, queues, monitors and UDP background are compiled from the simulator's own headers. The program links against the simulator's ns-3 / picoquic libraries with the compiler flags of the simulator's own `quicsimq` target (read from its `build.ninja`).
 - **Rebuild on change:** `build/stamp.json` holds a hash of every input (simulator sources, these files, libraries, build flags). `simrun.py` rebuilds before a run when any of them changed.
 - **Python:** `simrun.py` imports the simulator's `plan.py`, `run.py` and `qrun.py` unchanged. Only `plan.build` is recompiled in memory from its current source with three edits (several publishers, path records, one `videoparams` per publisher); same exactly-once rule.
-- **Equivalence:** without the additions papersim must reproduce the simulator exactly. Checked 2026-12-17: the edited `plan.build` gives identical plans for all 23 stage B2 testbed runs. Byte-for-byte output check: `check_equivalence.sh` (user runs it, ~10 s).
+- **Equivalence:** without the additions papersim must reproduce the simulator exactly. Checked 2026-12-17: the edited `plan.build` gives identical plans for all 23 stage B2 testbed runs. Byte-for-byte output check: `selftest.py` (about 10 s; last passed 2026-12-25).
 - **Provenance:** every run's `sim/meta.json` gets `build.papersim` = {stamp, plan_edits}, next to the simulator's own build ids.
 
 ### Use
@@ -135,16 +137,16 @@ Shared by `baselines/hayes-2020` and `baselines/flowbot-2023`. It runs paper sce
 From `quiclab/`:
 
 ```bash
-.venv/bin/python baselines/papersim/build.py            # build if stale (also done by simrun.py)
-.venv/bin/python baselines/papersim/build.py --check
-bash baselines/papersim/check_equivalence.sh            # byte-for-byte vs a stage B2 run
-.venv/bin/python3 baselines/papersim/simrun.py <plan folder> <out>/quic-<set>/<run> --seed N --cc newreno|bbr1|cubic [qrun.py options]
+.venv/bin/python evaluation/baselines/papersim/build.py            # build if stale (also done by simrun.py)
+.venv/bin/python evaluation/baselines/papersim/build.py --check
+.venv/bin/python evaluation/baselines/papersim/selftest.py         # byte for byte against the simulator, and the additions
+.venv/bin/python3 evaluation/baselines/papersim/simrun.py <plan folder> .sim-runs/<set>/<run> --seed N --cc newreno|bbr1|cubic [qrun.py options]
 ```
 
 Batches (user starts them): pipe the `commands` output of a baseline into `batch.sh JOBS LOG`; it skips finished runs, restarts interrupted ones and checks the disk before each run:
 
 ```bash
-.venv/bin/python baselines/flowbot-2023/sim.py commands --seed 1 | bash baselines/papersim/batch.sh 4 baselines/flowbot-2023/runs/quic-sim/batch-s1.log
+.venv/bin/python evaluation/baselines/flowbot-2023/sim.py commands --seed 1 | bash evaluation/baselines/papersim/batch.sh 4 .sim-runs/flowbot-2023/batch-s1.log
 ```
 
 `<plan folder>`: `topology.yaml` + `scenario.yaml` (QuicLab format). Optional `papersim.yaml`:
@@ -158,22 +160,11 @@ Forced paths: a subscriber's `path` in `topology.yaml` (forward and reverse rout
 
 TCP bursts write `traffic/<id>-bursts.csv` and `traffic/<id>-tcp.csv` (bytes received); they have no per-packet records.
 
-### SBD on the baselines (`pooled.py`)
+### SBD on the baselines
 
-As in both papers (FlowBot's evaluation code runs every detector, its own and Hayes', on all flows of a run; Hayes groups at the sink, which sees all flows), SBD groups all flows of a run together, while each flow's detector input stays its own server's (sender-side) measurement. Decided by the user 2026-12-17 (only this mode).
+As in both papers (FlowBot's evaluation code runs every detector, its own and Hayes', on all flows of a run; Hayes groups at the sink, which sees all flows), SBD groups all flows of a run together, while each flow's detector input stays its own server's (sender-side) measurement. Decided by the user 2026-12-17 (only this mode). `evaluation/baselines/run_reader.py` does this for every method: it finds each client's files at the client's own server.
 
-The analysis tools open a run through `scripts/run_reader.Run`, which assumes one publisher. `pooled.py` patches `run_reader` at import time (no file changed, no data copied):
-- `Run.sender_file` and `path_hops` use each flow's own server;
-- `Run.aqm` also for the per-egress router format of the baseline scenarios.
-
-Single-server runs are unchanged: same `Run` attributes.
-
-```bash
-.venv/bin/python baselines/papersim/pooled.py servers RUN
-.venv/bin/python baselines/papersim/pooled.py run -- SCRIPT [ARGS ...]   # run a script that uses run_reader on the pooled view
-```
-
-The papers' own ground truths exist since 2026-12-17 (`truth/`).
+Runs of the TEACUP scenarios go to `.runs/hayes-2020/`, simulation runs to `.sim-runs/hayes-2020/` and `.sim-runs/flowbot-2023/`.
 
 ## SBD algorithms: DCW, rmcatSBD, dcSBD
 
@@ -186,7 +177,7 @@ commit a7a21fa, `src/`):
 - rmcatSBD: RFC 8382 summary statistics and its threshold-based grouping
 - dcSBD: RFC 8382 statistics grouped by graph clustering (Chinese Whispers)
 
-Run them on quiclab runs with `scripts/sbd_baselines.py`. File names below are relative to `baselines/sbd/`.
+Run them on quiclab runs with `evaluation/baselines/sbd/sbd_baselines.py`. File names below are relative to `evaluation/baselines/sbd/`.
 
 | file | origin | changes |
 |---|---|---|
@@ -219,7 +210,7 @@ Known behaviour kept as is:
 
 ## How the code differs from the papers
 
-Checked against both papers and RFC 8382 on 2026-11-29. `baselines/sbd/` is FlowBot's reimplementation, not the original authors' code.
+Checked against both papers and RFC 8382 on 2026-11-29. `evaluation/baselines/sbd/` is FlowBot's reimplementation, not the original authors' code.
 
 **dcSBD and RFC 8382, as in FlowBot's code:**
 

@@ -96,7 +96,7 @@ Hayes et al. 2020, "Online Identification of Groups of Flows Sharing a Network B
 - TEACUP testbed: 2 sources, access links A, B 10 Mb/s, common C 25 Mb/s, 50 ms one-way; 2 greedy NewReno flows per source; background 4 Poisson + 1 Pareto-ON/exp-OFF UDP per access link (~80 % fill); queues 0.5 / 1 / 2 BDP pfifo; reverse-path load 90 % at C.
 - Simulation: 4 test sources over 7 links A-G (each path crosses 4 links); links 110 Mb/s, bottlenecks U(30, 50) Mb/s; G 220/75 Mb/s; delays N(6, 2) ms; buffers U(133, 266) pkts; Tmix NewReno background >90 % of bottleneck bytes; scheduled bottlenecks A..G 80 s each then pairs; sweeps of lag 0-1000 ms, 4-24 test flows, 2-10 parallel instances; 50 runs per setting; truth = queue does not empty within 350 ms.
 
-FlowBot (Song et al. 2023) — from the user's audit ([quiclab/baselines/flowbot-2023/README.md](../baselines.md)):
+FlowBot (Song et al. 2023) — from the user's audit ([baselines](../baselines.md)):
 - ns-3 only (no emulation), plus real-world GCP/CloudLab/GENI.
 - Extended 5-layer dumbbell; non-bottleneck links 2000 Mb/s; one-hop delay N(0.5, 0.1) ms, core LogNormal(2.5, 1) ms; PIE or CoDel 100-500 pkts.
 - PPBP cross traffic (H ~ U(0.5, 0.9)).

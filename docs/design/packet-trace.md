@@ -56,7 +56,7 @@ marks it `gt_q_invalid`.
 
 `router_trace.finalize` converts the raw bpftrace output into
 `router-trace/<iface>-packets.csv` (the raw file is deleted only after a successful
-conversion; `scripts/trace_compact.py` turns it into Parquet on the host after the run, read it with
+conversion; `python -m quiclab.trace_compact RUN` turns it into Parquet on the host, read it with
 `router_trace.read_packets`) and `router-trace/tracer-counts.csv`; `router_trace.health` writes
 **`<run>/gtq-health.csv`** (key, value) and prints one line (`*** gtq health: ...`, also
 in `logs/gtq-health.log`):
@@ -79,7 +79,7 @@ The queue and harm truths computed from this trace (`scripts/gtq.py`) were remov
 ## Probe (needs a privileged container)
 
     docker run --rm --privileged -v "$PWD:$PWD" -w "$PWD" quiclab:latest \
-        bash scripts/gtq_tracer_probe.sh pfifo     # also fq_codel | codel | pie | red
+        bash tests/probes/gtq_tracer_probe.sh pfifo     # also fq_codel | codel | pie | red
 
 Two netns, a 10 Mbit/s HTB + AQM, two iperf3 UDP flows overloading it; prints the
 counters, the identity, drop reasons, sojourns, and `PROBE PASS` / `FAIL`.

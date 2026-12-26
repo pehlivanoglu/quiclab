@@ -2,7 +2,7 @@
 
 > The counters are in use. GT1 (`scripts/gt1.py`), which this page describes as their reader, was removed on 2026-12-25; it is in git at `985546a`.
 
-Status: in use since 2026-11-11. Checked with `scripts/tc_perflow_probe.sh`.
+Status: in use since 2026-11-11. The probe scripts (`tc_*_probe.sh`) and the check named below are in git at `6ddd358` (`scripts/`).
 
 ## Why
 
@@ -88,7 +88,7 @@ number of backlogged classes at the sample (`gt1_core(share=...)`).
 
 fq_codel's own hash runs over all 1024 sub-queues, so about 1 % of the background used to land in a pinned client's queue.
 Since 2026-11-15 a catch-all flow-hash filter puts every unpinned packet on sub-queues 0-767, below the pinned ones
-(768 + i). Checks: `scripts/tc_fq_pin_leak_probe.sh`, `scripts/fq_pin_check.py`.
+(768 + i). Check: `tc_fq_pin_leak_probe.sh`.
 
 ## Limits
 

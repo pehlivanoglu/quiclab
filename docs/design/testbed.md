@@ -2,11 +2,12 @@
 
 > Values marked K8 describe the last campaign. Its scripts are kept as the starting point for the new one.
 
-What the emulated scenarios are made of. How to start a run: [README](../README.md). Which scenarios are run: [experiment-matrix.md](experiment-matrix.md). The code is `scripts/k8_suite.py`, which builds on `scripts/v3_suite.py` and `scripts/v4_suite.py`.
+What the emulated scenarios are made of. How to start a run: [README](../README.md). Which scenarios are run: [experiment-matrix.md](experiment-matrix.md). The code is `experiments/k8/k8_suite.py` and `experiments/k8/parts.py`.
 
 ## Sender
 
-- One QUIC connection per client, one stream per frame (older frames first), one fixed bitrate per client. No bitrate adaptation.
+- One QUIC connection per client, one stream per frame (older frames first), one fixed bitrate per client. No bitrate adaptation. A sender rule that lowers it is planned ([TODO](../TODO.md), section 1).
+- Neighbour (MAC) addresses are written by hand at start, so there is no ARP during a run. ARP requests share the queue with the traffic; under overload they were dropped and a link went silent for a second.
 - The sender keeps at most `send_buffer_ms` of video. When the oldest queued frame is older, it drops from that frame to the next keyframe. K8 uses 500 ms; the code default is 1000 ms.
 - Reason: a live sender does not send stale video, and an unlimited queue is not live streaming.
 - Consequence: under long overload part of the video's rate fall is dropped GOPs. This shortens the router queue, and harm shows up as dropped GOPs as well as late frames.
@@ -72,7 +73,7 @@ Qdisc chain on a router egress: `htb 5: → class 5:1 → [netem 10:] → AQM 20
 
 ## Capacity traces
 
-`configs/traces/` holds capacity per 200 ms step (`t_s,mbps`) from public cellular traces, prepared by `scripts/trace_prepare.py`; `index.json` has source, duration and mean of each file. K8 does not use them. Cite when used:
+`configs/traces/` holds capacity per 200 ms step (`t_s,mbps`) from public cellular traces, prepared by `configs/traces/prepare.py`; `index.json` has source, duration and mean of each file. K8 does not use them. Cite when used:
 
 - **Mahimahi LTE traces** (github.com/ravinet/mahimahi): R. Netravali et al., "Mahimahi: Accurate Record-and-Replay for HTTP", USENIX ATC 2015; recorded for K. Winstein, A. Sivaraman, H. Balakrishnan, "Stochastic Forecasts Achieve High Throughput and Low Delay over Cellular Networks", NSDI 2013.
 - **Norway HSDPA commute logs** (datasets.simula.no/hsdpa): H. Riiser et al., "Commute Path Bandwidth Traces from 3G Networks: Analysis and Applications", ACM MMSys 2013, doi:10.1145/2483977.2483991.

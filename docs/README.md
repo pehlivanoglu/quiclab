@@ -18,7 +18,8 @@ parts removed.
 | [NOTES.md](NOTES.md) | decisions, working rules, verified facts |
 | [design/experiment-matrix.md](design/experiment-matrix.md) | the K8 campaign, starting point for the new one: which scenarios and why ([references](design/experiment-matrix-references.md)) |
 | [design/testbed.md](design/testbed.md) | traffic, link sizing, events, queues |
-| [design/ground-truth.md](design/ground-truth.md) | old: what counted as congestion, and scoring |
+| [design/ground-truth.md](design/ground-truth.md) | when a client counts as congested |
+| [design/ground-truth-obsolete.md](design/ground-truth-obsolete.md) | old ground truths and lessons for the scorer; the papers' own truths |
 | [design/packet-trace.md](design/packet-trace.md) | per-packet router trace |
 | [design/per-flow-queue-counters.md](design/per-flow-queue-counters.md) | client queues under fq_codel and cake |
 | [design/simulation.md](design/simulation.md), [design/simulation-quic.md](design/simulation-quic.md) | ns-3 simulation |
@@ -29,19 +30,21 @@ parts removed.
 
 ```
 quiclab/
-├── quiclab/        Python package (`python -m quiclab`): topology, scenario, orchestration, router trace
-├── qvideo/         C++ sender, client and traffic generator (mvfst)
-├── configs/        topologies, scenarios, capacity traces
-├── scripts/        K8 suite (reference for the new campaign; plans only), run reader, SBD baselines on a run, trace tools, batch guard, tc probes
-├── truth/          congestion ground truth, and the ground truths of the baseline papers
-├── detector/       GCC-based detector (gcc.py)
-├── baselines/      methods and scenarios of other papers
-├── simulation/     ns-3 simulation
-├── visualizer/     browser assets
-├── docker/         the one image
-├── deps/moxygen/   pinned submodule
-├── tests/unit/     pytest, no root or Docker needed
-└── docs/           all documentation
+├── quiclab/         Python package (`python -m quiclab`): topology, scenario, running, recording; web/ = browser pages
+├── qvideo/          C++ video sender, client and traffic generator (mvfst)
+├── simulation/      ns-3 simulation; batch_guard.py keeps batches away from testbed runs
+├── experiments/     what we run: pilot.py, k8/ (last campaign, reference for the new one)
+├── evaluation/      what we compute from a recorded run
+│   ├── truth/       who was congested and when; the ground truths of the baseline papers
+│   ├── detector/    GCC-based detector
+│   └── baselines/   methods and scenarios of other papers
+├── configs/         example topologies and scenarios, capacity traces
+├── tests/           unit tests; probes/ = checks that need a privileged container
+├── docker/          the one image
+├── deps/moxygen/    pinned submodule
+├── docs/            all documentation; papers/ = local PDFs, not in git
+├── .runs/           testbed runs, not in git
+└── .sim-runs/       simulation runs, not in git
 ```
 
 ## Dependencies
@@ -133,7 +136,7 @@ python -m quiclab design           # drag/drop topology designer on http://127.0
 python -m quiclab run -c configs/topologies/shared.yaml -s configs/scenarios/shared-cross.yaml --vis
 ```
 
-Pilot of the congestion ground truth (six runs, about 13 minutes): `.venv/bin/python scripts/pilot.py --run`. What it contains is described at the top of `scripts/pilot.py`.
+Pilot of the congestion ground truth (six runs, about 13 minutes): `.venv/bin/python experiments/pilot.py --run`. What it contains is described at the top of `experiments/pilot.py`.
 
 ### What `run` does
 
@@ -154,7 +157,7 @@ bandwidth estimate, losses, backlog).
 
 ## Run output (`.runs/<run-id>/`)
 
-Tables are CSV; packet traces become Parquet after the run. Every run also gets the ground truths of the baseline papers (`gt-flowbot/`, `gt-hayes/`).
+Tables are CSV; packet traces are Parquet, or CSV when the image has no pyarrow (then `python -m quiclab.trace_compact RUN`). Every run also gets the ground truths of the baseline papers (`gt-flowbot/`, `gt-hayes/`).
 
 | path | content |
 |------|---------|
@@ -163,7 +166,7 @@ Tables are CSV; packet traces become Parquet after the run. Every run also gets 
 | `publishers/<pub>/<sub>-frames.csv` | every frame sent: index, keyframe, size, send time, stream |
 | `publishers/<pub>/<sub>-cc.csv` | sender CC samples every `stats_ms`, plus the sender queue (`queue_bytes`, `queue_age_us`), data QUIC has not sent yet (`quic_unsent_bytes`), their sum `backlog_bytes`, and `dropped_frames` |
 | `publishers/<pub>/<sub>-owd.csv` | exact one-way delay of the video's own QUIC packets every 5 ms (FlowBot's step; runs before 2026-11-03: 10 ms) (bins of send time, gap-free grid): `packets_sent`, `packets_timed` (with a receive timestamp; the rest were lost or untimed), `owd_min_us` / `owd_mean_us` / `owd_max_us`. Oracle, not an estimate: the client reports each packet's receive time in its ACKs (QUIC ACK receive timestamps, IETF draft-02, 1 us) relative to its connection start, which it sends in its request; both ends share one CLOCK_MONOTONIC. Includes propagation + transmission + queuing. `--owd=false` on the server turns it off. Clients send a QUIC PING every 50 ms (`--ping_ms`): without an ack-eliciting packet the client never retires old ACK ranges, they fill its ACK packets after enough losses and the timestamps stop (runs before this fix: high-rate clients lose OWD coverage mid-run) |
-| `publishers/<pub>/<sub>-owd-est.csv` | sender-side OWD estimate without an oracle, written by `scripts/owd_estimate.py` from `-acks.csv`: RTT sample minus min RTT (forward + reverse queueing), same 5 ms send-time grid as `-owd.csv`, one sample per ACK. Relative only (zero-mean it per window, as FlowBot does) |
+| `publishers/<pub>/<sub>-owd-est.csv` | sender-side OWD estimate without an oracle, written by `evaluation/baselines/sbd/owd_estimate.py` from `-acks.csv`: RTT sample minus min RTT (forward + reverse queueing), same 5 ms send-time grid as `-owd.csv`, one sample per ACK. Relative only (zero-mean it per window, as FlowBot does) |
 | `publishers/<pub>/<sub>-acks.csv`, `-sent.csv` | per-ACK congestion-detector inputs (RTT sample, delivery rate, BBR estimate, cwnd, inflight, sender backlog, BBR phase, losses) and AppData bytes written |
 | `publishers/<pub>/<sub>-drops.csv` | every frame the sender queue dropped: index, GOP, size, age, reason (`expired`, or `previous_frame_discarded` with its GOP) |
 | `clients/<sub>-frames.csv` | every frame received: send/recv time, OWD, lateness vs playback |
@@ -174,7 +177,7 @@ Tables are CSV; packet traces become Parquet after the run. Every run also gets 
 | `router-trace/<iface>-packets.parquet` | GT-Q logging (on by default, see [packet trace](design/packet-trace.md); CSV without pyarrow): one row per packet that left or was dropped by a bottleneck egress qdisc: enqueue / dequeue / drop time (mono ns), drop reason, 5-tuple, length, `skb->hash`, `skb->priority`; `interfaces.csv`, `tracer-counts.csv` |
 | `publishers/<pub>/<sub>-pkts.csv`, `-pktacks.csv` | GT-Q logging: every sent QUIC packet (send time, packet number, size, streams it carries) and every ACK's newly acked packet-number ranges |
 | `gtq-health.csv`, `host-cpu.csv` | per-run GT-Q logging health (tracer start / stop, lost events, enqueue = dequeue + drops, oversize skbs, inter-dequeue vs ideal, CPU idle, sender match rate, bytes; `gt_q_invalid`) and host CPU idle once per second |
-| `truth/congestion.csv`, `-clients.csv`, `-timeline.csv`, `-params.json` | congestion ground truth per client ([spec](design/ground-truth.md)), written after every run: episodes; normal latency and time per label; the labels over time; the parameters. Other parameters: `python -m truth.congestion RUN --late 200 --out DIR` |
+| `truth/congestion.csv`, `-clients.csv`, `-timeline.csv`, `-params.json` | congestion ground truth per client ([spec](design/ground-truth.md)), written after every run: episodes; normal latency and time per label; the labels over time; the parameters. Other parameters: `python -m evaluation.truth.congestion RUN --late 200 --out DIR` |
 | `logs/` | stdout/stderr of every process |
 
 Timestamps: `*_us` columns are `CLOCK_REALTIME` microseconds. `*_mono_ns` are
@@ -190,7 +193,7 @@ What exists and how it is wired; no conditions. See
   (sender queue limit in media time, default 1000; 0 = unlimited).
 - `subscribers`: `connects_to` (a publisher), `rate_kbps` (on its ladder),
   `phase_ms` (keyframe phase; equal phases mean in-sync keyframes),
-  `buffer_ms`, `stats_ms`.
+  `buffer_ms`, `stats_ms`, `path` (forces the route; default: the shortest).
 - `routers` (`queue_metrics`), `switches`, `links` (`from`, `to` only).
   Congestion belongs on router egresses: to put clients in one queue, send them
   through one router egress into a switch, which only distributes. A scenario
@@ -233,12 +236,16 @@ What the network does over one run. See `quiclab/config/scenario.py`.
     the realized load of a heavy-tailed process can differ from `mean_mbps`;
     `traffic/<id>-bursts.csv` gives the realized offered load.
   - `join` / `leave`: a subscriber connects late / stops. Subscribers without
-    a `join` start at t=0; each joins and leaves at most once.
+    a `join` start at t=0. A subscriber can leave and join again; its later
+    sessions have their own files (`<sub>_2-...`).
+  - `bursts`, `bg`, `salvo`, `pause`: UDP bursts, steady background traffic, groups of
+    short TCP flows, and a pause of one client's video. Fields: `quiclab/config/scenario.py`.
 
 ## Tests
 
 ```bash
-python -m pytest            # unit tests, no root
+python -m pytest                                      # everything except the next line, no root
+python -m pytest evaluation/baselines/hayes-2020      # same file names as flowbot-2023, so its own call
 qvideo/build/qvideo-selftest
 ```
 

@@ -1,6 +1,6 @@
 # Simulation with real QUIC (picoquic in ns-3)
 
-> On 2026-12-25 the old batch and analysis scripts named below (`stagec.py`, `frozen.py`, `qstageb.py`, `qcompare.py`, ...) were removed; they are in git at `985546a`. The simulator, `run.py`, `plan.py`, `qrun.py` and the smoke check stay.
+> On 2026-12-25 the old batch and analysis scripts named below (`stagec.py`, `frozen.py`, `qstageb.py`, `qcompare.py`, ...) were removed; they are in git at `985546a`. The simulator, `run.py`, `plan.py` and `qrun.py` stay. The smoke batch (`smoke.sh`, `smoke_check.py`) needed deleted inputs and was removed too (in git at `6ddd358`); `evaluation/baselines/papersim/selftest.py` is the short check now. Runs go to `.sim-runs/`.
 
 General simulation design: [simulation.md](simulation.md). Paths below are relative to `simulation/quic/` unless they start with `simulation/`.
 
@@ -154,8 +154,7 @@ Nothing breaks: no consumer assumes contiguous packet numbers or TCP header size
 (existing tools untouched):
 
 1. **Tick-cache key** (`simlab/frozen.py:43`, `<parent folder name>/<run name>`). A QUIC run with the same folder and
-   run name as a TCP run would get the TCP ticks. Handling: `qrun.py` refuses a run whose parent folder is not named
-   `quic-*`.
+   run name as a TCP run would get the TCP ticks. `qrun.py` refused such a folder name; the cache and the rule are gone since 2026-12-25.
 2. **`bytes_acked_total` is acked datagram bytes**, as on the testbed (mvfst `totalBytesAcked`, `qvideo/src/Server.cpp:347`).
    The TCP stand-in counts acked payload, about 2-3 % lower. So this is a known stand-in bias that QUIC removes;
    features built on delivered bytes move by that much in a QUIC-TCP comparison.
@@ -180,13 +179,6 @@ Nothing breaks: no consumer assumes contiguous packet numbers or TCP header size
 - `quicsimq/video_quic.h`: the publisher (one QUIC server on port 4433, one `QuicFlowSender` per client) and the
   clients (one connection each, opened at the client's join time).
 - `qrun.py`: one run (`simlab/run.py` unchanged, pointed at the quicsimq binary); `--cc`, `--qack` (default `matched`).
-- `qstageb.py`: the QUIC B2 set (`--qack matched` only, user 2026-11-20) -> `runs/quic-b2-matched/`, frozen scoring as
-  TCP B2.
-- `scale.sh`: speed / memory 50-1000 clients, QUIC matched vs TCP, same plans; keeps the QUIC 300 run in
-  `runs/quic-scale/`.
-- `smoke.sh`: the smoke batch (2 and 10 clients, 8 s; Q0, Q1a, Q1b, the ACK modes, the TCP stand-in side by side).
-  Run it through the guard. Outputs go to a temporary folder outside quiclab/.
-- `smoke_check.py`: the comparison and per-run summary of that batch.
 
 Crypto: picoquic offers AES-128/256-GCM, ChaCha20-Poly1305 and AEGIS (not built); there is no null cipher.
 - Every one of these AEADs has a 16-byte tag, so packet sizes do not depend on the choice.

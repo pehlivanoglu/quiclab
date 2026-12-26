@@ -1,10 +1,10 @@
 # Video SBD experiment matrix v3
 
-> **Reference (user, 2026-12-25):** K8 is no longer run. This page and `scripts/k8_suite.py` are kept as the starting point for the new campaign.
+> **Reference (user, 2026-12-25):** K8 is no longer run. This page and `experiments/k8/k8_suite.py` are kept as the starting point for the new campaign.
 
 The design of the current campaign (K8). Design of 2026-12-21, text updated 2026-12-25.
 
-- **Run list:** [experiment-matrix-runs.csv](../../configs/experiment-matrix-runs.csv), one row per design, with every client's rate.
+- **Run list:** [experiment-matrix-runs.csv](../../experiments/k8/experiment-matrix-runs.csv), one row per design, with every client's rate.
 - **Sources for every value:** [experiment-matrix-references.md](experiment-matrix-references.md).
 - **What is run:** 125 designs × 2 seeds = 250 runs. The 12 ABR designs are skipped because ABR is not implemented.
 - **Random loss:** 1 % only, decided on 2026-12-21. 5 % was dropped: in a smoke run BBRv2 cut the video to a share of 0.13 for a target of 0.30.
@@ -364,7 +364,7 @@ CCA bbr 9 / cubic 9; pfifo 11 / CoDel 7. T3L exists only as 10 leaves × 10 clie
 | largest shaped link, Mb/s | 278 | 585 | 981 |
 | sum of shaped-link capacities, Mb/s | 562 | 1335 | 2435 |
 
-- **Caps in the code:** 1000 Mb/s per shaped link, 2500 Mb/s summed (`scripts/k8_suite.py`). Unshaped links run at 10 Gb/s.
+- **Caps in the code:** 1000 Mb/s per shaped link, 2500 Mb/s summed (`experiments/k8/k8_suite.py`). Unshaped links run at 10 Gb/s.
 - **HTB burst** grows with the link rate (0.25 ms of traffic), so high rates are not under-shaped.
 - **Flow share:** no flow takes more than 15 % of a bottleneck it crosses (25 % at s ≥ 0.5). The capacity floor guarantees it.
 - **Disk:** the runner warns below 50 GB and does not start a run below 20 GB.

@@ -23,6 +23,7 @@ One simulation run takes a testbed plan (`topology.yaml` + `scenario.yaml`) and 
 | plan reader, runner, checks | `simulation/simlab/` (`plan.py`, `run.py`) |
 | network and TCP model | `simulation/ns3/quicsim/` |
 | real QUIC (picoquic) | `simulation/quic/` |
+| runs | `.sim-runs/` |
 | build | `simulation/build_ns3.sh`, `simulation/quic/build_quic.sh` |
 | changes to ns-3 | `simulation/patches/*.patch` |
 
@@ -48,13 +49,13 @@ Differences from the testbed that can change a result:
 - The HTB burst is not modelled. Switches are IP nodes. Delay is added after the queue, not before it.
 - ns-3's PIE and CoDel, not Linux's.
 
-Not supported (`plan.py` refuses): jitter, loss, asymmetric or changing delay, fq_codel, cake, dualpi2, AQM changes, ECN, TCP background, forced paths, several publishers. `baselines/papersim` adds the last two and TCP bursts for the paper baselines.
+Not supported (`plan.py` refuses): jitter, loss, asymmetric or changing delay, fq_codel, cake, dualpi2, AQM changes, ECN, TCP background, forced paths, several publishers. `evaluation/baselines/papersim` adds the last two and TCP bursts for the paper baselines.
 
 ## Patch to ns-3
 
 `ns3-tcp-app-limited-before-add.patch` is the only change to ns-3, and the paper must mention it. ns-3 checks for application-limited sending after new data is added to the send buffer; Linux checks before. With ns-3's order a frame-by-frame video is never marked as application-limited, so BBR takes the video rate for the path rate. The patch moves the check.
 
-`patches/dropped/ns3-tcp-app-limited-mvfst-drain.patch` tried to copy mvfst's rule. It had no effect and is not applied; the build refuses a tree that contains it.
+A second patch tried to copy mvfst's rule. It had no effect and was dropped (in git at `6ddd358`, `simulation/patches/dropped/`); the build refuses a tree that contains it.
 
 ## Rules for a correct run
 
@@ -69,7 +70,7 @@ Not supported (`plan.py` refuses): jitter, loss, asymmetric or changing delay, f
 | What | Source | Licence / permission |
 |---|---|---|
 | ns-3.48 | https://www.nsnam.org/releases/ns-allinone-3.48.tar.bz2, sha256 `0dc88d6a4fbee6e8fd1b446e281fd564f394d4ccf8f7ef55d77a604488e25f01` | GPL-2.0-only |
-| `third_party/flowbot-sim/config_generator.py`, sha256 `e5ec964800c3fdca1beda8bd2a0eeab10e6dd7094b3b179a2cc4ba47deb5604a` | https://github.com/PrinceS17/flowbot, commit a7a21fa, `ns3/script/`, unmodified | no licence file; the authors allowed use and changes (user, 2026-11-17) |
-| `third_party/flowbot-sim/inflator.py`, sha256 `28139efa890e1c2b8c3e6aaf37422bc1a11bc9cd7a98d4571b6b192b756032b9` | same | same |
+| `evaluation/baselines/flowbot-2023/third_party/config_generator.py`, sha256 `e5ec964800c3fdca1beda8bd2a0eeab10e6dd7094b3b179a2cc4ba47deb5604a` | https://github.com/PrinceS17/flowbot, commit a7a21fa, `ns3/script/`, unmodified | no licence file; the authors allowed use and changes (user, 2026-11-17) |
+| `evaluation/baselines/flowbot-2023/third_party/inflator.py`, sha256 `28139efa890e1c2b8c3e6aaf37422bc1a11bc9cd7a98d4571b6b192b756032b9` | same | same |
 
 Our changes never go into these copies.
