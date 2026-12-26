@@ -200,7 +200,9 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
   // A frame that will not come. Counted here and not by Playback, which moves past it
   // only once every older frame has arrived or been cancelled.
   void giveUp(uint64_t index) {
-    if (checked_ && index > first_ && !settled_.count(index) && cancelled_.insert(index).second) {
+    if (!started_) {  // a small cancelled frame can be known before the large first one is complete
+      cancelled_.insert(index);
+    } else if (index > first_ && !settled_.count(index) && cancelled_.insert(index).second) {
       ++skipped_;
     }
   }
@@ -224,8 +226,11 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
     uint64_t low = h.index;
     settled_.insert(h.index);
     const uint64_t old = kLostMs * uint64_t(FLAGS_fps) / 1000;
-    if (!checked_) {
+    if (!started_) {
+      started_ = true;
       checked_ = first_ = h.index;
+      cancelled_.erase(cancelled_.begin(), cancelled_.upper_bound(first_));
+      skipped_ += cancelled_.size();
     }
     for (; checked_ + old < h.index; ++checked_) {
       giveUp(checked_);
@@ -273,6 +278,7 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
   std::shared_ptr<quic::QuicClientTransport> transport_;
   std::map<StreamId, std::string> streams_;
   static constexpr uint64_t kLostMs = 2000;
+  bool started_{false};           // the first frame is here
   uint64_t checked_{0};           // frames below this one are settled or cancelled
   uint64_t first_{0};             // the first frame received
   uint64_t skipped_{0};           // frames given up

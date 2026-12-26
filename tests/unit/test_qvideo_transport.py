@@ -235,3 +235,35 @@ def test_old_frames_are_cancelled_on_a_narrow_lossy_link(cc, tmp_path):
     print(cc, "app-limited", round(share, 2), "latest first byte ms", max(first[i] + offset - produced[i] for i in first) // 1000, "given up", len(given_up),
           "skipped", skipped, "missing", len(missing), "in both", len(set(given_up) & received), "lost late", len(lost), "of them received", len(lost & received))
     assert share < 0.5
+
+
+def test_the_player_goes_on_when_frames_were_cancelled_before_the_first_one_was_complete(tmp_path):
+    """A slow start: the first keyframe needs over 500 ms, so the frames behind it are cancelled, and the client hears of
+    it before the first frame is there. The player model must move past them (its buffer stayed at 0 for the whole run
+    until 2026-12-26: client a4 of every pilot run)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    log = (tmp_path / "server.log").open("w")
+    server = subprocess.Popen([str(SERVER), "--host=127.0.0.1", f"--port={port}", "--cc=bbr2", "--workers=1", "--send_buffer_ms=500",
+                               f"--start_unix_us={int((time.time() + 2.5) * 1e6)}",      # after the connection, as in a run: frame 0 comes first
+                               f"--out_dir={tmp_path / 's'}", "--logtostderr=1"], stdout=log, stderr=log)
+    link = Link(port, 0.6, 0)
+    try:
+        time.sleep(1)
+        link.start()
+        threading.Timer(2.5, lambda: setattr(link, "rate", 20e6 / 8)).start()
+        subprocess.run([str(CLIENT), "--host=127.0.0.1", f"--port={link.port}", "--id=c", "--duration_s=6", "--rate_kbps=8000",
+                        f"--out_dir={tmp_path / 'c'}"], check=True, timeout=20, capture_output=True)
+    finally:
+        link.on = False
+        server.terminate()
+        server.wait(timeout=10)
+        log.close()
+    got = [int(r["index"]) for r in rows(tmp_path / "c" / "c-frames.csv")]
+    missing = set(range(got[0], max(got))) - set(got)
+    assert got[0] == 0 and 1 in missing, f"no frame was cancelled at the start: {got[:5]}"
+    play = rows(tmp_path / "c" / "c-playback.csv")
+    late = [int(r["buffer_ms"]) for r in play if int(r["t_us"]) > int(play[-1]["t_us"]) - 2_000_000]
+    assert min(late) > 200, f"buffer {late}"
+    assert abs(int(play[-1]["skipped_frames"]) - len(missing)) <= 3
