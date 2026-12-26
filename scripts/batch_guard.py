@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run an offline batch under the shared rules (user, 2026-11-17 / 2026-11-18; quiclab/.no-batch-blocks.md).
 
-    python3 reports/batch_guard.py auto --session ID --what TEXT --cores N --expect HH:MM -- <command ...>
+    python3 scripts/batch_guard.py auto --session ID --what TEXT --cores N --expect HH:MM -- <command ...>
 
 - Campaign: "auto" follows the campaign whose run.log changed last under .runs/ (K2 -> K3 -> ...).
 - CPU budget: at most MAX_CORES cores in total across sessions (2026-11-21, user: every core but 2; a running

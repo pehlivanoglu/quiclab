@@ -422,3 +422,21 @@ def test_remove_partial_run(tmp_path: Path) -> None:
     remove_partial_run(run)
     assert not run.exists()
     remove_partial_run(run)  # already gone: no error
+
+
+@pytest.mark.parametrize("topo_file", sorted(p.name for p in TOPOLOGIES.glob("*.yaml")))
+def test_cross_traffic_enters_at_a_router_not_through_a_switch(topo_file: str) -> None:
+    topo = load_topology(TOPOLOGIES / topo_file)
+    for name, route in (topo.traffic.routes.items() if topo.traffic else ()):
+        assert route.path[1] in topo.routers, f"{topo_file} route {name}"
+
+
+@pytest.mark.parametrize("topo,scenario", [("flowbot-like.yaml", "flowbot-load-100.yaml"), ("shared.yaml", "shared-cross.yaml")])
+def test_switch_ports_are_faster_than_the_router_egress_feeding_them(topo: str, scenario: str) -> None:
+    t = load_topology(TOPOLOGIES / topo)
+    sc = load_scenario(CONFIGS / "scenarios" / scenario, t)
+    for link in t.links:
+        if link.to in t.switches:
+            feed = sc.initial_link(link.from_, link.to)[0].bandwidth_mbps
+            ports = [sc.initial_link(x.from_, x.to)[0].bandwidth_mbps for x in t.links if x.from_ == link.to]
+            assert all(p > feed for p in ports), f"{link.from_} -> {link.to}: {feed} vs ports {ports}"

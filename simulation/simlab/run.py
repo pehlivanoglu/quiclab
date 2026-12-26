@@ -3,7 +3,7 @@
 
     python3 simulation/simlab/run.py <testbed run dir> <sim run dir> --seed N
 
-Launch batches of these through reports/batch_guard.py (auto --session sim --cores 1); this
+Launch batches of these through scripts/batch_guard.py (auto --session sim --cores 1); this
 script itself runs one simulation on one core. Post-processing writes what the testbed
 writes at teardown: gtq-health.csv (quiclab.router_trace.health, unchanged), plus
 sim/meta.json (wall time, peak memory, output size) for the stage reports.

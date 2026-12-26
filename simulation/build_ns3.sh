@@ -2,7 +2,7 @@
 # Configure and build ns-3.48 with only the modules quicsim needs, plus quicsim itself.
 # Launch it through the batch guard (it needs a CPU slot), from quiclab/:
 #
-#   python3 reports/batch_guard.py auto --session sim --what "ns-3 build" \
+#   python3 scripts/batch_guard.py auto --session sim --what "ns-3 build" \
 #       --cores 1 --expect HH:MM -- nice -n 19 bash simulation/build_ns3.sh
 #
 # JOBS (default 1) is the number of compiler jobs; it must match --cores.

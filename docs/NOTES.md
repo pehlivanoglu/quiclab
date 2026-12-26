@@ -8,10 +8,10 @@ Decisions, working rules and facts that the code does not show. Newest decisions
 |---|---|
 | 2026-12-25 | Our own detectors (shadow, cusum and their variants) are no longer used. What stays: the GCC-based detector and the detectors of other papers. |
 | 2026-12-25 | Our own grouping algorithms (ECG, SETS, NPR, v2, HDBSCAN) are no longer used. What stays: the baselines of other papers. |
-| 2026-12-25 | GT1 and GT2 will be removed. GT-L is the main truth. See [ground truth](design/ground-truth.md). |
+| 2026-12-25 | K8 is no longer run, but its scenario code is kept as the starting point for the new campaign. The user writes the congestion ground truth and the scenarios from scratch. The old code (own detectors and grouping, older campaigns, GT1, GT2, GT3 / GT-L, GT-Q, scorers) was removed; it is in git at `985546a`. Old design: [ground truth](design/ground-truth.md), [experiment matrix](design/experiment-matrix.md). |
 | 2026-12-25 | One scorer for all experiments. Truth comes from the recording, not from the scenario plan. No code written for a single report. |
 | 2026-12-25 | All documentation is in `docs/`: one README, one TODO, one NOTES, and design pages. |
-| 2026-12-25 | All recordings of the K8 campaign were deleted by the user. It will be recorded again after the testbed fixes. |
+| 2026-12-25 | All recordings of the K8 campaign were deleted by the user. |
 | 2026-12-21 | Random loss is 1 % only. The 12 ABR runs are skipped: the sender has no ABR. |
 | 2026-12-17 | Baselines, emulation, simulation and our own solution stay in separate folders. Baseline code goes only into `baselines/<paper>/`. |
 
@@ -105,6 +105,7 @@ Grouping in November (246 runs, 90 configurations; mean over configurations, rea
 | FlowBot | 0.414 | 0.004 | 0.000 |
 | all clients in one group | 0.625 | 0.000 | 0.000 |
 
+- **The Hayes row was made with a bug** (clustering started too early, fixed on 2026-12-25). Do not cite it; compute it again on the new recordings.
 - **FlowMate** is the strongest rival. It needs time: 0.301 exact after a group's first event, 0.793 after ten. It splits a single leaf of 100 clients into 2–3 groups.
 - **FlowBot** never groups when fewer than 10 flows are flagged. Retraining on our data, and giving it the true congested flows, did not help: its vectors do not separate the leaves (AUC 0.47–0.79). At 1000 clients one 1.5 s window takes about 1.5 s on one core.
 - **Leaves that are always congested at the same time** cannot be separated by event timing. In the FlowBot-style scenarios with all leaves loaded together, DCW was best (exact 0.76 in the cold-start runs).

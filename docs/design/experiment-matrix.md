@@ -1,8 +1,10 @@
 # Video SBD experiment matrix v3
 
+> **Reference (user, 2026-12-25):** K8 is no longer run. This page and `scripts/k8_suite.py` are kept as the starting point for the new campaign.
+
 The design of the current campaign (K8). Design of 2026-12-21, text updated 2026-12-25.
 
-- **Run list:** [experiment-matrix-runs.csv](../../configs/experiment-matrix-runs.csv), one row per design, with every client's rate. `scripts/k8_suite.py` reads this file; it stays in `reports/` until the code is tidied.
+- **Run list:** [experiment-matrix-runs.csv](../../configs/experiment-matrix-runs.csv), one row per design, with every client's rate.
 - **Sources for every value:** [experiment-matrix-references.md](experiment-matrix-references.md).
 - **What is run:** 125 designs × 2 seeds = 250 runs. The 12 ABR designs are skipped because ABR is not implemented.
 - **Random loss:** 1 % only, decided on 2026-12-21. 5 % was dropped: in a smoke run BBRv2 cut the video to a share of 0.13 for a target of 0.30.

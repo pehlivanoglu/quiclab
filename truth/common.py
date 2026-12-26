@@ -17,7 +17,7 @@ from quiclab.config.schema import load_topology  # noqa: E402
 from quiclab.orchestrator.mininet_backend import _path_hops  # noqa: E402
 from quiclab.runtime import edge_interfaces  # noqa: E402
 
-SHUTDOWN_S = 1.0     # last second of a run: clients close (as scripts/det_eval.py)
+SHUTDOWN_S = 1.0     # last second of a run: clients close
 
 
 @dataclass

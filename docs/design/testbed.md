@@ -1,5 +1,7 @@
 # Testbed design: traffic, sizing and stimuli
 
+> Values marked K8 describe the last campaign. Its scripts are kept as the starting point for the new one.
+
 What the emulated scenarios are made of. How to start a run: [README](../README.md). Which scenarios are run: [experiment-matrix.md](experiment-matrix.md). The code is `scripts/k8_suite.py`, which builds on `scripts/v3_suite.py` and `scripts/v4_suite.py`.
 
 ## Sender

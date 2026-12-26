@@ -1,5 +1,7 @@
 # References for the v3 experiment matrix (for the paper)
 
+> **Reference (user, 2026-12-25):** K8 is no longer run. This page and `scripts/k8_suite.py` are kept as the starting point for the new campaign.
+
 Companion to [experiment-matrix.md](experiment-matrix.md). One entry per design value: what we use, the source, the exact place in it, and how directly the source supports our value.
 
 Support levels:

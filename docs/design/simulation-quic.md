@@ -1,5 +1,7 @@
 # Simulation with real QUIC (picoquic in ns-3)
 
+> On 2026-12-25 the old batch and analysis scripts named below (`stagec.py`, `frozen.py`, `qstageb.py`, `qcompare.py`, ...) were removed; they are in git at `985546a`. The simulator, `run.py`, `plan.py`, `qrun.py` and the smoke check stay.
+
 General simulation design: [simulation.md](simulation.md). Paths below are relative to `simulation/quic/` unless they start with `simulation/`.
 
 Task of 2026-11-19 (user). A second video transport for the ns-3 simulation: real QUIC (picoquic, through the

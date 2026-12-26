@@ -8,7 +8,7 @@ The methods and scenarios of other papers. Code stays in `baselines/<paper>/`; n
 | `baselines/flowbot-2023/` | scenarios of FlowBot (Song et al. 2023), simulation |
 | `baselines/papersim/` | the QUIC simulation both use, and pooled scoring |
 | `baselines/sbd/` | the algorithms DCW, rmcatSBD (RFC 8382) and dcSBD; `sbdfix.py` = corrected versions |
-| `baselines/flowmate/` | FlowMate (delay-correlation grouping) |
+| `baselines/flowmate/` | FlowMate (delay-correlation grouping); one publisher per run |
 
 The papers' own ground truths (gt-flowbot, gt-hayes) are in [ground-truth.md](ground-truth.md).
 
@@ -162,19 +162,18 @@ TCP bursts write `traffic/<id>-bursts.csv` and `traffic/<id>-tcp.csv` (bytes rec
 
 As in both papers (FlowBot's evaluation code runs every detector, its own and Hayes', on all flows of a run; Hayes groups at the sink, which sees all flows), SBD groups all flows of a run together, while each flow's detector input stays its own server's (sender-side) measurement. Decided by the user 2026-12-17 (only this mode).
 
-The analysis tools open a run through `scripts/det_eval.Run`, which assumes one publisher. `pooled.py` patches `det_eval` at import time (no file changed, no data copied):
+The analysis tools open a run through `scripts/run_reader.Run`, which assumes one publisher. `pooled.py` patches `run_reader` at import time (no file changed, no data copied):
 - `Run.sender_file` and `path_hops` use each flow's own server;
-- the old shadow detector's replay (no longer used) runs once per server on that server's flows and the events are merged: one replay process shares state across its flows (checked: pooling all flows in one replay changed a server's events, 2113 vs 2408), so this keeps each server's detector exactly as if alone (test);
 - `Run.aqm` also for the per-egress router format of the baseline scenarios.
 
-Single-server runs are unchanged: same `Run` attributes, byte-identical `grouping_adapter.py` output on two stage B2 runs (one with 95 grouping events, 285k onset rows).
+Single-server runs are unchanged: same `Run` attributes.
 
 ```bash
 .venv/bin/python baselines/papersim/pooled.py servers RUN
-.venv/bin/python baselines/papersim/pooled.py run -- scripts/grouping_adapter.py RUN --onsets shadow --out grouping-pooled   # example with the old detector
+.venv/bin/python baselines/papersim/pooled.py run -- SCRIPT [ARGS ...]   # run a script that uses run_reader on the pooled view
 ```
 
-The papers' own ground truths exist since 2026-12-17 (`truth/`). The adapter's printed P/R use the project's topology truth and are not the paper metric.
+The papers' own ground truths exist since 2026-12-17 (`truth/`).
 
 ## SBD algorithms: DCW, rmcatSBD, dcSBD
 
@@ -233,6 +232,12 @@ Checked against both papers and RFC 8382 on 2026-11-29. `baselines/sbd/` is Flow
 - RFC grouping: another order of the statistics, and groups are intersected instead of subdivided.
 
 Call these rows "as reimplemented in FlowBot's code". `sbdfix.py` holds the corrected versions; report them beside the unchanged ones.
+
+**Corrected versions (`sbdfix.py`), read again against the texts on 2026-12-25:**
+
+- RFC 8382: sections 3.2, 3.3 and 4.1-4.2 are followed. The RFC gives no value for the loss limit p_l; we use 0.05.
+- Hayes: fixed on 2026-12-25: clustering now starts after M intervals (10.5 s), as in the paper. It started at time 0, on immature statistics, and could put separate bottlenecks into one group that never split again.
+- Hayes: the steps of Algorithm 2 are followed. Two things are not in the paper, so an exact copy is not possible: the distance at which a flow is "too distant" (we use FlowBot's 0.6), and the unit of the variability. We use seconds, as FlowBot's code does; the variability then counts for almost nothing in the distance, and groups come from skewness, oscillation and loss.
 
 **FlowBot, released model against the paper:**
 

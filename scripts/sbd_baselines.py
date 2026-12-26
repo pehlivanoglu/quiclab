@@ -40,7 +40,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-import det_eval  # noqa: E402
+import run_reader  # noqa: E402
 from baselines.sbd.detector import CobottleneckDetector  # noqa: E402
 
 DCW_INTERVAL_S = 1.5
@@ -48,7 +48,7 @@ METHODS = ("dcw", "rmcat_sbd", "dc_sbd")
 
 
 def flow_table(run_dir: Path, owd: str, t_unit: float) -> tuple[pd.DataFrame, list[str]]:
-    run = det_eval.Run(run_dir)
+    run = run_reader.Run(run_dir)
     pub = run_dir / "publishers" / run.pub
     series = {}
     for sid in sorted(run.subs):

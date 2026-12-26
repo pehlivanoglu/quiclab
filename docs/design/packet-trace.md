@@ -2,7 +2,7 @@
 
 Every run records each packet at every traced bottleneck (enqueue, dequeue, drop) and each packet the sender sent. In code and file names this is called "GT-Q logging". The ground truth built from it is in [ground-truth.md](ground-truth.md).
 
-Status: in use; it runs in every K8 run. Since 2026-12-25 run files are kept in memory during a run, so slow disk writes no longer lose trace events, and packets are matched hop by hop.
+Status: in use; it is on by default. Since 2026-12-25 run files are kept in memory during a run, so slow disk writes no longer lose trace events, and packets are matched hop by hop.
 
 ## The flag
 
@@ -11,7 +11,7 @@ One switch for both halves of the logging (router tracer + sender packet log):
 | where | how |
 |---|---|
 | topology YAML | `gtq_logging: false` (top level; default `true`) |
-| whole campaign, no YAML edit | `QUICLAB_GTQ_LOGGING=0 python -m quiclab run ...`; `1` forces it on. The K8 suite always sets `1`. The variable is forwarded into the container. |
+| whole campaign, no YAML edit | `QUICLAB_GTQ_LOGGING=0 python -m quiclab run ...`; `1` forces it on. The variable is forwarded into the container. |
 
 Off means: no bpftrace, no `--pkt_log`, no `router-trace/`. The per-run health file
 and the 1 Hz host-CPU sample (`host-cpu.csv`) are written either way.
@@ -56,7 +56,7 @@ marks it `gt_q_invalid`.
 
 `router_trace.finalize` converts the raw bpftrace output into
 `router-trace/<iface>-packets.csv` (the raw file is deleted only after a successful
-conversion; `k8_suite.py` turns it into Parquet on the host after the run's checks, read it with
+conversion; `scripts/trace_compact.py` turns it into Parquet on the host after the run, read it with
 `router_trace.read_packets`) and `router-trace/tracer-counts.csv`; `router_trace.health` writes
 **`<run>/gtq-health.csv`** (key, value) and prints one line (`*** gtq health: ...`, also
 in `logs/gtq-health.log`):
@@ -74,14 +74,7 @@ in `logs/gtq-health.log`):
 
 ## Offline
 
-K8 does not compute GT-Q during the campaign. By hand:
-
-    .venv/bin/python scripts/gtq.py score .runs/<campaign>/*/    # GT-Q / GT-H per run, into <run>/truth/
-    .venv/bin/python scripts/gtq.py summary .runs/<campaign>     # <campaign>/gtq-health-summary.{csv,md}
-
-Files in `<run>/truth/`: `gtq.csv` (episodes), `gtq-gray.csv`, `gtq-params.csv` (W, tau, sub-queue, match rate), `gth.csv`
-(harmful episodes per budget), `gth-outside.csv` (deadline misses outside every episode), `gtq-status.csv`. A run marked
-`gt_q_invalid` gets `gtq-status.csv` only.
+The queue and harm truths computed from this trace (`scripts/gtq.py`) were removed on 2026-12-25; they are in git at `985546a`.
 
 ## Probe (needs a privileged container)
 

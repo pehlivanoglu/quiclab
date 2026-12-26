@@ -29,8 +29,6 @@ import yaml
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-from v3_suite import UDP_WIRE  # noqa: E402  (read-only: tc bytes per UDP payload byte at 1200 B)
 
 PREFIX = "Hayes-2020-"
 DURATION_S = 400            # Fig. 2 shows t = 50 .. 400 s

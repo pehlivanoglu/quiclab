@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Corrected SBD baselines (user 2026-11-29 "duzelt"): RFC 8382 as written, and Hayes et al. (ToN 2020) dcSBD with
-its step back. New rows next to the old ones; the vendored FlowBot code (baselines/sbd/) is not changed. Read only
-on run folders (folder state checked), labels kept in S2B/sbdfix-labels.jsonl.
+"""Corrected SBD baselines: RFC 8382 as written, and Hayes et al. (ToN 2020) dcSBD with its step back. The FlowBot
+versions (rmcatSBD, dcSBD in detector.py) differ from both papers and are kept unchanged beside these.
 
-    sbdfix.py [--jobs N] [--only a,b]    -> S2B/sbdfix-labels.jsonl  {"run", "windows": {"rfc8382": [...], "hayes": [...]}}
-Window form as the other baselines: [t_start, 0.35, [[client, label], ...]].
+    .venv/bin/python baselines/sbd/sbdfix.py .runs/<campaign>/<run> [...]
+
+Output: <run>/baselines/{rfc8382,hayes}.csv with t_s (window start, run time), window_s, client, label. Clients with the
+same label in one window form one group; a client without a bottleneck gets a label of its own.
+Runs with several servers: baselines/papersim/pooled.py run -- baselines/sbd/sbdfix.py RUN.
 
 Input (per client, sender side, scenario 1 of RFC 8382 3.1.1):
   OWD   publishers/<pub>/<client>-owd.csv: per 5 ms bin, packets_timed and owd_mean_us. A bin is taken as
@@ -44,20 +46,16 @@ hayes: the same statistics except two points of Hayes's equations (paper p.3): t
 """
 from __future__ import annotations
 
-import json
+import argparse
+import csv
 import math
 import sys
-import time
-from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-HERE = Path(__file__).resolve().parent
-Q = HERE.parents[2]
-sys.path[:0] = [str(Q / "scripts"), str(Q / "reports"), str(Q / "reports" / "k5-contrib-2026-11-19")]
-OUT = HERE / "sbdfix-labels.jsonl"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 T, N, M, F = 0.35, 50, 30, 20
 C_S, C_H, P_V, P_F, P_MAD, P_S, P_D, P_L = 0.1, 0.3, 0.7, 0.1, 0.1, 0.15, 0.1, 0.05
@@ -73,18 +71,17 @@ W = weights()
 
 
 def load(run_dir):
-    import det_eval as d
+    import run_reader as d
     run = d.Run(run_dir)
-    pub = run_dir / "publishers" / run.pub
     flows = {}
     for sid in sorted(run.subs):
-        o = pd.read_csv(pub / f"{sid}-owd.csv", usecols=["bin_mono_us", "packets_timed", "owd_mean_us"])
+        o = pd.read_csv(run.sender_file(sid, "owd"), usecols=["bin_mono_us", "packets_timed", "owd_mean_us"])
         o = o[o.packets_timed > 0]
         t = np.array([run.t_mono_us(u) for u in o.bin_mono_us.to_numpy()])
-        a = pd.read_csv(pub / f"{sid}-acks.csv", usecols=["mono_us", "newly_lost"])
+        a = pd.read_csv(run.sender_file(sid, "acks"), usecols=["mono_us", "newly_lost"])
         a = a[a.newly_lost > 0]
         tl = np.array([run.t_mono_us(u) for u in a.mono_us.to_numpy()])
-        p = pd.read_csv(pub / f"{sid}-pkts.csv", usecols=["send_mono_us"])
+        p = pd.read_csv(run.sender_file(sid, "pkts"), usecols=["send_mono_us"])
         ts = np.array([run.t_mono_us(u) for u in p.send_mono_us.to_numpy()])
         flows[sid] = (t, o.packets_timed.to_numpy(dtype=float), o.owd_mean_us.to_numpy(dtype=float) / 1e6,
                       tl, a.newly_lost.to_numpy(dtype=float), ts)
@@ -255,13 +252,13 @@ def run_one(run_dir):
         for k in range(K):
             st = {c: fl[c].step(data[c][0][k], data[c][1][k], data[c][2][k]) for c in clients}
             B = [c for c in clients if st[c]["btnk"] and st[c]["skew"] is not None]
+            if k + 1 < start:   # Hayes: no clustering before M intervals; groups formed on immature statistics would stay
+                continue
             if hay:
                 for c in clients:
                     if c not in B:
                         H.cls.pop(c, None)
                 cls = H.step(st, B) if B else {}
-            if k + 1 < start:
-                continue
             lab, nxt = {}, 0
             if B:
                 if hay:
@@ -280,44 +277,25 @@ def run_one(run_dir):
     return out
 
 
-def worker(it):
-    import k5_contrib as Kc
-    from runpath import resolve
-    t = time.time()
-    try:
-        rd = resolve(it["path"])
-        before = Kc.folder_state(rd)
-        res = run_one(rd)
-        if Kc.folder_state(rd) != before:
-            raise RuntimeError(f"run folder changed: {rd}")
-        return {"run": it["run"], "windows": res, "wall_s": round(time.time() - t, 2)}
-    except Exception as ex:  # noqa: BLE001
-        import traceback
-        return {"run": it["run"], "error": repr(ex), "tb": traceback.format_exc()[-2000:]}
+def write(run: Path) -> list[Path]:
+    files = []
+    for method, wins in run_one(run).items():
+        out = run / "baselines" / f"{method}.csv"
+        out.parent.mkdir(exist_ok=True)
+        with out.open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["t_s", "window_s", "client", "label"])
+            w.writerows([t, d, c, lb] for t, d, labels in wins for c, lb in labels)
+        files.append(out)
+    return files
 
 
-def items():
-    sys.path.insert(0, str(HERE))
-    import s2b
-    out = []
-    for kind, (s, det, run, cache, path) in s2b.items():
-        if kind == "emu":
-            out.append({"run": run, "path": path, "set": s})
-    return out
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("runs", nargs="+", type=Path)
+    for run in ap.parse_args().runs:
+        print(*write(run), sep="\n")
 
 
 if __name__ == "__main__":
-    a = sys.argv[1:]
-    jobs = int(a[a.index("--jobs") + 1]) if "--jobs" in a else 1
-    its = items()
-    if "--only" in a:
-        keep = set(a[a.index("--only") + 1].split(","))
-        its = [i for i in its if i["run"] in keep]
-    out = HERE / ("sbdfix-test.jsonl" if "--only" in a else "sbdfix-labels.jsonl")
-    print(len(its), "runs", flush=True)
-    with Pool(jobs, maxtasksperchild=4) as p, out.open("w") as fh:
-        for k, r in enumerate(p.imap_unordered(worker, its), 1):
-            fh.write(json.dumps(r) + "\n")
-            fh.flush()
-            if k % 20 == 0 or "error" in r:
-                print(k, r["run"], r.get("wall_s"), r.get("error", ""), flush=True)
+    main()

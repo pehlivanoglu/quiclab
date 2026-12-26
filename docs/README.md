@@ -16,9 +16,9 @@ parts removed.
 |---|---|
 | [TODO.md](TODO.md) | open work |
 | [NOTES.md](NOTES.md) | decisions, working rules, verified facts |
-| [design/experiment-matrix.md](design/experiment-matrix.md) | the K8 campaign: which scenarios and why ([references](design/experiment-matrix-references.md)) |
+| [design/experiment-matrix.md](design/experiment-matrix.md) | the K8 campaign, starting point for the new one: which scenarios and why ([references](design/experiment-matrix-references.md)) |
 | [design/testbed.md](design/testbed.md) | traffic, link sizing, events, queues |
-| [design/ground-truth.md](design/ground-truth.md) | what counts as congestion, and scoring |
+| [design/ground-truth.md](design/ground-truth.md) | old: what counted as congestion, and scoring |
 | [design/packet-trace.md](design/packet-trace.md) | per-packet router trace |
 | [design/per-flow-queue-counters.md](design/per-flow-queue-counters.md) | client queues under fq_codel and cake |
 | [design/simulation.md](design/simulation.md), [design/simulation-quic.md](design/simulation-quic.md) | ns-3 simulation |
@@ -32,7 +32,7 @@ quiclab/
 ├── quiclab/        Python package (`python -m quiclab`): topology, scenario, orchestration, router trace
 ├── qvideo/         C++ sender, client and traffic generator (mvfst)
 ├── configs/        topologies, scenarios, capacity traces
-├── scripts/        K8 suite (k8_suite.py, run_k8.sh; builds on v3_suite.py, v4_suite.py), truths, scorers
+├── scripts/        K8 suite (reference for the new campaign; plans only), run reader, SBD baselines on a run, trace tools, batch guard, tc probes
 ├── truth/          ground truths of the baseline papers
 ├── detector/       GCC-based detector (gcc.py)
 ├── baselines/      methods and scenarios of other papers
@@ -41,8 +41,7 @@ quiclab/
 ├── docker/         the one image
 ├── deps/moxygen/   pinned submodule
 ├── tests/unit/     pytest, no root or Docker needed
-├── docs/           all documentation
-└── shadow/ grouping/    old work, to be removed (see TODO)
+└── docs/           all documentation
 ```
 
 ## Dependencies
@@ -134,18 +133,6 @@ python -m quiclab design           # drag/drop topology designer on http://127.0
 python -m quiclab run -c configs/topologies/shared.yaml -s configs/scenarios/shared-cross.yaml --vis
 ```
 
-### K8 campaign
-
-Run it in tmux. 250 runs of 600 s take about 73 h.
-
-```bash
-bash scripts/run_k8.sh smoke rate          # short check runs; also: cc, topo, events, retest
-bash scripts/run_k8.sh seed 1 <folder>     # every scenario once
-bash scripts/run_k8.sh seed 2 <folder>     # every scenario again, same folder
-```
-
-To resume, give the same command and folder: finished runs are kept. No run starts with less than 20 GB free.
-
 ### What `run` does
 
 `run` on the host starts `docker run --rm --privileged quiclab:latest` with
@@ -165,7 +152,7 @@ bandwidth estimate, losses, backlog).
 
 ## Run output (`.runs/<run-id>/`)
 
-Tables are CSV; packet traces become Parquet after the run. K8 runs also contain their plan (`v3-plan.json`, `grouping/plan.json`, `grouping/windows.json`) and the results of the steps after each run (truths, `gt-flowbot/`, `gt-hayes/`).
+Tables are CSV; packet traces become Parquet after the run. Every run also gets the ground truths of the baseline papers (`gt-flowbot/`, `gt-hayes/`).
 
 | path | content |
 |------|---------|
@@ -205,7 +192,7 @@ What exists and how it is wired; no conditions. See
   Congestion belongs on router egresses: to put clients in one queue, send them
   through one router egress into a switch, which only distributes. A scenario
   `link` event cannot change the capacity of a switch egress. A client that needs
-  a private bottleneck gets its own access router (`detector-access.yaml`).
+  a private bottleneck gets its own access router.
 - `traffic`: iperf3 `senders`, `receivers` and named `routes`. Each route gets
   its own /32 alias pair, so its flows follow exactly the declared path.
 

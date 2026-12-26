@@ -1,5 +1,7 @@
 # Ground truths and scoring
 
+> **Old (user, 2026-12-25):** The congestion ground truth will be written from scratch. Only gt-flowbot and gt-hayes (`truth/`) are still computed. The code was removed; it is in git at `985546a` (`git show 985546a:<path>`). This page is kept as a source for the new version.
+
 How we decide whether a client was really congested, and how a detector is scored. Written 2026-12-25 from the code and from spec v1.2 (2026-11-12). It replaces spec v1.2; the old text is in git (`git show 9c25e4f:docs/ground-truth-and-scoring-spec-v1.2.md`).
 
 ## Overview

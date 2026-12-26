@@ -1,5 +1,7 @@
 # Per-client queue counters for fq_codel and cake
 
+> The counters are in use. GT1 (`scripts/gt1.py`), which this page describes as their reader, was removed on 2026-12-25; it is in git at `985546a`.
+
 Status: in use since 2026-11-11. Checked with `scripts/tc_perflow_probe.sh`.
 
 ## Why

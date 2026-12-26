@@ -2,7 +2,7 @@
 # QUIC smoke batch (README.md "Status"; user 2026-11-19: during K5 only tiny smoke runs, 1 core, nice 19, guard).
 # 2 and 10 clients, 8 simulated seconds each, one run at a time. Outputs go to a temporary folder outside quiclab/.
 #
-#   python3 reports/batch_guard.py auto --session sim --what "QUIC smoke (2 / 10 clients, 8 s)" --cores 1 \
+#   python3 scripts/batch_guard.py auto --session sim --what "QUIC smoke (2 / 10 clients, 8 s)" --cores 1 \
 #       --expect HH:MM -- nice -n 19 bash simulation/quic/smoke.sh <smoke dir with in2/ and in10/>
 #
 # Runs (2 clients unless noted):
