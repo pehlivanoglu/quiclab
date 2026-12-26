@@ -24,13 +24,16 @@ their output:
   nothing across windows. Non-bottlenecked clients get labels of their own.
 
 Windows: DCW 1.5 s, SBD 0.35 s (RFC 8382). Only the time span where every
-client has OWD data is used.
+client has OWD data is used. A client that joins later or leaves earlier has
+rows from the first full SBD window it is there for until its last data
+(run_reader.Run.span).
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import math
 import sys
 from pathlib import Path
 
@@ -44,6 +47,7 @@ import run_reader  # noqa: E402
 from evaluation.baselines.sbd.detector import CobottleneckDetector  # noqa: E402
 
 DCW_INTERVAL_S = 1.5
+SBD_INTERVAL_S = 0.35
 METHODS = ("dcw", "rmcat_sbd", "dc_sbd")
 
 
@@ -61,8 +65,8 @@ def flow_table(run_dir: Path, owd: str, t_unit: float) -> tuple[pd.DataFrame, li
         t = df.bin_mono_us.map(lambda us: run.t_mono_us(us))
         series[sid] = pd.Series(df[col].to_numpy(dtype=float) / 1e6, index=t.to_numpy())
     # Common span on the t_unit grid, sample-and-hold of the last OWD.
-    start = max(s.dropna().index.min() for s in series.values())
-    end = min(s.dropna().index.max() for s in series.values())
+    times = {sid: (s.dropna().index.min(), s.dropna().index.max()) for sid, s in series.items()}
+    start, end = run.span(times)
     grid = np.round(np.arange(np.ceil(start / t_unit) * t_unit, end, t_unit), 6)
     acks = {sid: pd.read_csv(run.sender_file(sid, "acks"), usecols=["mono_us", "newly_lost"]) for sid in series}
     frames = []
@@ -75,8 +79,12 @@ def flow_table(run_dir: Path, owd: str, t_unit: float) -> tuple[pd.DataFrame, li
         drop = np.zeros(len(grid), dtype=int)
         k = np.floor((lost_t - grid[0]) / t_unit).astype(int)
         drop[k[(k >= 0) & (k < len(grid))]] = 1
-        frames.append(pd.DataFrame({"run": run_dir.name, "flow": i, "time": np.round(grid, 3),
-                                    "owd": values, "drop": drop, "label": 0}))
+        frame = pd.DataFrame({"run": run_dir.name, "flow": i, "time": np.round(grid, 3), "owd": values, "drop": drop, "label": 0})
+        first, last = times[sid]
+        if first > grid[0]:                              # one step into the window: sbd.py puts a time exactly on its start into the one before
+            step = round(SBD_INTERVAL_S / t_unit)
+            frame = frame.iloc[math.ceil((first - grid[0]) / SBD_INTERVAL_S) * step + 1:]
+        frames.append(frame[frame.time <= last])
     return pd.concat(frames, ignore_index=True), list(series)
 
 

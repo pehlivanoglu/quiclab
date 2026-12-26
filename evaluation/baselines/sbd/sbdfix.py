@@ -14,6 +14,8 @@ Input (per client, sender side, scenario 1 of RFC 8382 3.1.1):
         no sample-and-hold).
   loss  acks.csv newly_lost (lost packets declared in the interval) / pkts.csv rows (packets sent in the interval).
 Intervals T = 0.35 s from the first 5 ms grid point where every client has OWD data (as evaluation/baselines/sbd/sbd_baselines.py).
+A client that joins later or leaves earlier takes part in the intervals it has data for (run_reader.Run.span). It has no row
+in the others, and its warm-up (30 or 60 intervals, below) counts from its own first interval.
 
 Statistics (RFC 8382 3.2 with the 4.1 / 4.2 enhancements; constants RFC 2.2):
   T 0.35 s, N 50, M 30, F 20, c_s 0.1, c_h 0.3, p_v 0.7, p_f 0.1, p_mad 0.1, p_s 0.15, p_d 0.1.
@@ -85,8 +87,7 @@ def load(run_dir):
         ts = np.array([run.t_mono_us(u) for u in p.send_mono_us.to_numpy()])
         flows[sid] = (t, o.packets_timed.to_numpy(dtype=float), o.owd_mean_us.to_numpy(dtype=float) / 1e6,
                       tl, a.newly_lost.to_numpy(dtype=float), ts)
-    start = max(f[0].min() for f in flows.values() if len(f[0]))
-    end = min(f[0].max() for f in flows.values() if len(f[0]))
+    start, end = run.span({sid: (f[0].min(), f[0].max()) for sid, f in flows.items() if len(f[0])})
     t0 = math.ceil(start / GRID - 1e-9) * GRID
     K = int((end - t0) // T)
     return flows, round(t0, 6), K
@@ -108,6 +109,15 @@ def per_interval(f, t0, K):
     sent = np.bincount(np.clip(np.floor((ts - t0) / T).astype(int), -1, K)[(ts >= t0) & (ts < t0 + K * T)] if len(ts) else
                        np.zeros(0, int), minlength=K)[:K].astype(float)
     return S, lost, sent
+
+
+def intervals(f, t0, K):
+    """[first, last) interval in which the client has data; the whole run for a client that is there all the time"""
+    if not len(f[0]):
+        return 0, K
+    first, last = f[0].min(), f[0].max()
+    a = max(0, math.ceil((first - t0) / T - 1e-9))
+    return a, max(a, min(K, math.floor((last - t0) / T + 1e-9)))
 
 
 class Flow:
@@ -242,6 +252,7 @@ def run_one(run_dir):
     flows, t0, K = load(run_dir)
     clients = sorted(flows)
     data = {c: per_interval(flows[c], t0, K) for c in clients}
+    there = {c: intervals(flows[c], t0, K) for c in clients}
     out = {}
     for meth in ("rfc8382", "hayes"):
         hay = meth == "hayes"
@@ -250,8 +261,9 @@ def run_one(run_dir):
         wins = []
         start = M if hay else 2 * M
         for k in range(K):
-            st = {c: fl[c].step(data[c][0][k], data[c][1][k], data[c][2][k]) for c in clients}
-            B = [c for c in clients if st[c]["btnk"] and st[c]["skew"] is not None]
+            now = [c for c in clients if there[c][0] <= k < there[c][1]]
+            st = {c: fl[c].step(data[c][0][k], data[c][1][k], data[c][2][k]) for c in now}
+            B = [c for c in now if st[c]["btnk"] and st[c]["skew"] is not None and k - there[c][0] + 1 >= start]
             if k + 1 < start:   # Hayes: no clustering before M intervals; groups formed on immature statistics would stay
                 continue
             if hay:
@@ -271,7 +283,8 @@ def run_one(run_dir):
                 nxt = max(lab.values()) + 1
             labs = []
             for i, c in enumerate(clients):
-                labs.append([c, int(lab[c]) if c in lab else int(10 ** 6 + i)])
+                if c in st:
+                    labs.append([c, int(lab[c]) if c in lab else int(10 ** 6 + i)])
             wins.append([round(t0 + k * T, 3), T, labs])
         out[meth] = wins
     return out
