@@ -1,0 +1,36 @@
+# Detector scoring
+
+Version 1, 25 December 2026. Rules approved by the user. Code: `evaluation/scoring/detector.py`, the one scorer for every detector and experiment.
+
+**Question:** do the alarms of a detector fit the congestion that the ground truth labels?
+
+    python -m evaluation.detector.gcc RUN ...                              # the alarms
+    python -m evaluation.scoring.detector RUN ... --detector gcc --out DIR
+
+A detector writes `<RUN>/detector/<name>.csv` with `run_id, client_id, t_on, t_off` (run time in s). An alarm is timed when the sender can know it.
+
+## Rules
+
+| Rule | Reason |
+|---|---|
+| Episodes with less than 1 s between the end of one and the start of the next are one congestion | It paused and came back; the labels themselves stay as they are |
+| **Found:** a new alarm within 1 s after `t_rise`, before the congestion ends | A later alarm is of little use to the viewer, and more likely to be chance |
+| A later alarm during the congestion is **late**: not found, but not false either | There is congestion at that moment |
+| **False alarm:** a new alarm in clear time | |
+| Not counted: ambiguous time; between `t_rise` and the start of the label; up to 0.5 s after the end | Early, borderline or just after the end is not false |
+| An alarm that was on before the rise is not new | Otherwise a detector that is always on finds everything |
+| Clients named `ctrl` are reported on their own | They share no bottleneck |
+
+## Measures
+
+- **Found:** share of the congestions that were found
+- **Chance:** the same share when the client's alarms are shifted in time (mean over 30 shifts). A detector with many alarms finds a lot by chance
+- **False alarms** per hour of clear time
+- **Delay** after `t_rise` and after the start of the label
+- **Covered:** share of the congested time with an alarm on. Information only: GCC marks the start, not the duration
+
+Repeated runs of a configuration (`-r1`, `-r2`) are added up. The result is the mean over configurations, in total, per congestion controller and per queue type.
+
+## By cause
+
+The scorer splits the congestions by what started them (`evaluation/truth/cause.py`, [ground truth](ground-truth.md) section 6). **Network** congestions are the main result. **Slow sender** and **other** stand beside it: there is no queue that a delay-based detector could see.

@@ -37,6 +37,7 @@ quiclab/
 ├── evaluation/      what we compute from a recorded run
 │   ├── truth/       who was congested and when; the ground truths of the baseline papers
 │   ├── detector/    GCC-based detector
+│   ├── scoring/     the one detector scorer ([rules](design/detector-scoring.md))
 │   └── baselines/   methods and scenarios of other papers
 ├── configs/         example topologies and scenarios, capacity traces
 ├── tests/           unit tests; probes/ = checks that need a privileged container
@@ -178,9 +179,11 @@ Tables are CSV; packet traces are Parquet, or CSV when the image has no pyarrow 
 | `traffic/<flow>.csv` | iperf3 per-interval result (converted from iperf3's JSON, which is deleted) |
 | `traffic/<id>-bursts.csv`, `-sent.csv`, `-recv.csv` | PPBP: every burst (offered-load truth); sent bytes and active bursts per 100 ms; received bytes, loss and one-way delay per 100 ms |
 | `router-trace/<iface>-packets.parquet` | GT-Q logging (on by default, see [packet trace](design/packet-trace.md); CSV without pyarrow): one row per packet that left or was dropped by a bottleneck egress qdisc: enqueue / dequeue / drop time (mono ns), drop reason, 5-tuple, length, `skb->hash`, `skb->priority`; `interfaces.csv`, `tracer-counts.csv` |
-| `publishers/<pub>/<sub>-pkts.csv`, `-pktacks.csv` | GT-Q logging: every sent QUIC packet (send time, packet number, size, streams it carries) and every ACK's newly acked packet-number ranges |
+| `publishers/<pub>/<sub>-pkts.csv`, `-pktacks.csv` | GT-Q logging: every sent QUIC packet (send time, packet number, size, streams it carries) and every ACK's newly acked packet-number ranges, with the one-way delay of each packet (`owd_us`, since 2026-12-26) |
 | `gtq-health.csv`, `host-cpu.csv` | per-run GT-Q logging health (tracer start / stop, lost events, enqueue = dequeue + drops, oversize skbs, inter-dequeue vs ideal, CPU idle, sender match rate, bytes; `gt_q_invalid`) and host CPU idle once per second |
 | `truth/congestion.csv`, `-clients.csv`, `-timeline.csv`, `-params.json` | congestion ground truth per client ([spec](design/ground-truth.md)), written after every run: episodes; normal latency and time per label; the labels over time; the parameters. Other parameters: `python -m evaluation.truth.congestion RUN --late 200 --out DIR` |
+| `truth/congestion-cause.csv`, `-cause-parts.csv` | why each episode happened, and its parts over time (network, recovering, slow sender, other), from the router records; for scoring only, written by `python -m evaluation.truth.cause RUN` |
+| `detector/gcc.csv` | alarms of the GCC-based detector (on, off, run time in s), written by `python -m evaluation.detector.gcc RUN` |
 | `logs/` | stdout/stderr of every process |
 
 Timestamps: `*_us` columns are `CLOCK_REALTIME` microseconds. `*_mono_ns` are

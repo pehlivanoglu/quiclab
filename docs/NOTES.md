@@ -6,6 +6,8 @@ Decisions, working rules and facts that the code does not show. Newest decisions
 
 | Date | Decision |
 |---|---|
+| 2026-12-25 | The values of the congestion ground truth are approved as they are (user, after the second pilot): 100 / 50 / 200 ms, 10th percentile, first 3 s left out. Every episode also has `t_rise`, the time its latency started to rise. |
+| 2026-12-25 | New scenarios: an event starts only when the congestion of the one before is over, without making the runs much longer (user). |
 | 2026-12-25 | Repository layout (user): `experiments/` starts runs, `evaluation/` reads them (truth, detector, baselines). Testbed runs are in `.runs/`, simulation runs in `.sim-runs/`. Removed code is in git at `6ddd358`. The capacity traces (`configs/traces/`) and the old ground-truth page stay for now. |
 | 2026-12-25 | Our own detectors (shadow, cusum and their variants) are no longer used. What stays: the GCC-based detector and the detectors of other papers. |
 | 2026-12-25 | Our own grouping algorithms (ECG, SETS, NPR, v2, HDBSCAN) are no longer used. What stays: the baselines of other papers. |
@@ -47,6 +49,37 @@ Decisions, working rules and facts that the code does not show. Newest decisions
 - mvfst is pinned to v2026.12.14.00 (`qvideo/CMakeLists.txt`).
 - mvfst's Copa runs in default mode, without competitive mode, and does not support application-limited sending. On paths with 10 ms jitter it limits itself to about 7 Mb/s.
 - The BBR in the QUIC simulation is picoquic's, not mvfst's. Do not compare their absolute numbers.
+
+### Insights for the paper: how robust the congestion label is
+
+The user wants these in the paper. Measured on pilot `.runs/2026-12-25_2249_gt-pilot` from frame logs and planned events, without router data. One run per setting, so **measure them again on the final campaign and quote those numbers**.
+
+**1. The label depends little on the chosen limits.** Seven runs (without p5, 1 % loss, and p8, RED), 77 (client, event) pairs that should be congested. One value changed at a time; `CLEAR` is half of `LATE` unless it is the one changed. "Outside" are episodes that overlap no event expected to congest that client; 30 of the 41 follow a deliberate 150 ms burst at 300 % load.
+
+| Setting | Pairs labelled | Episodes | Outside | On ctrl | Time congested | Time ambiguous |
+|---|---|---|---|---|---|---|
+| **as used** (`LATE` 100, `CLEAR` 50, `HOLD` 200 ms, 10th pct., 3 s) | 75 | 120 | 41 | 1 | 12.3 % | 1.27 % |
+| `LATE` 50 ms | 77 | 158 | 71 | 4 | 13.1 % | 3.07 % |
+| `LATE` 75 ms | 75 | 133 | 54 | 4 | 12.6 % | 1.86 % |
+| `LATE` 150 ms | 74 | 94 | 17 | 0 | 11.6 % | 0.97 % |
+| `LATE` 200 ms | 74 | 90 | 14 | 0 | 11.3 % | 0.74 % |
+| `CLEAR` 25 ms | 75 | 119 | 40 | 1 | 12.4 % | 3.38 % |
+| `CLEAR` 75 ms | 75 | 121 | 42 | 1 | 12.2 % | 0.44 % |
+| `HOLD` 100 ms | 77 | 148 | 60 | 4 | 12.3 % | 1.17 % |
+| `HOLD` 300 ms | 74 | 94 | 20 | 0 | 12.1 % | 1.45 % |
+| `HOLD` 500 ms | 74 | 82 | 8 | 0 | 12.1 % | 1.55 % |
+| normal = 5th percentile | 75 | 120 | 41 | 1 | 12.3 % | 1.32 % |
+| normal = 25th percentile | 75 | 119 | 40 | 1 | 12.2 % | 1.16 % |
+| normal = median | 75 | 114 | 35 | 0 | 12.1 % | 1.06 % |
+
+- What changes is the number of short episodes, not which events are found or how much time is congested.
+- The two pairs not labelled: fq_codel, 2.5 Mb/s clients; 90 % of their frames were less than 60 ms late, so nothing was there to label.
+
+**2. Random loss alone gives no label.** ctrl shares no bottleneck. With 1 % random loss 14.5 % of its frames were more than 100 ms late (a resend costs a round trip), but it had no episode: late frames stand alone, and an episode needs 200 ms of them in a row. This holds for BBRv2 on a 170 ms round trip. It does not hold for the clients behind a bottleneck in the same run, where BBRv2 lowered its rate after loss (open question, see `repo-clean-fix.md`).
+
+**3. The label can be recomputed.** A separate program written from the text of the spec gives the same 179 episodes for 65 clients, within 1 us.
+
+**4. Timing.** Median time after the start of an overload event: latency starts to rise 0.14 s, label 0.44 s (90th percentile 0.72 and 0.89 s). An alarm in between is early, not false.
 
 ### To disclose in the paper
 

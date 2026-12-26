@@ -1,6 +1,6 @@
 # Congestion ground truth spec
 
-Version: draft 4, 25 December 2026
+Version: 5, 25 December 2026
 
 > **Definition:** A flow is congested when, for 200 ms, all of its client's frames arrive at least 100 ms later than that client's normal latency, or never arrive.
 
@@ -35,7 +35,7 @@ In the testbed, `send_us` and `recv_us` come from the same machine clock.
 | `STARTUP` | 3 s | Pilot of 25 December 2026: the start of a connection was late for up to 1.6 s | |
 | `TAIL` | 2 s | Proposal: covers frames still in flight at the end of a run | |
 
-Values marked "Proposal" are not taken from the literature. They are fixed after the pilot runs, **without looking at GT-Q**.
+Values marked "Proposal" are not taken from the literature. The user approved all of them after the second pilot, **without looking at GT-Q**. How little the labels depend on them is in [NOTES](../NOTES.md) ("Insights for the paper").
 
 All of these can be changed after the runs by recomputing from the same logs. One caveat: the server discards frames after 500 ms (section 7), so results for an 800 ms `DEADLINE` are only approximate.
 
@@ -61,6 +61,7 @@ If a frame's `k` is earlier than the previous frame's `k`, use the previous fram
 
 **4.6 Start an episode.** An episode starts when consecutive late frames last at least 200 ms. Duration = `last send_us − first send_us + frame interval`. The frame interval is the median difference between consecutive `send_us` values. Half a frame interval of tolerance is allowed, so 6 frames at 30 fps are always enough, whatever the timer jitter. The same holds for the clear frames in 4.7.
 `t_onset` = `k` of the first late frame in that run of frames.
+`t_rise` = when the latency started to rise: go back from that frame to the first frame after the last clear one; `t_rise` is its `send_us + normal + 50 ms` (not before the end of the previous episode). It does not change the label. It shows whether an alarm before `t_onset` was early or false.
 
 **4.7 End an episode.** The episode ends when consecutive clear frames last at least 200 ms.
 `t_end` = `k` of the first clear frame in that run of frames. This is its arrival time, or the `k` of the frame before it if that is later (4.5). If the run ends first, mark the episode as "open at end".
@@ -83,7 +84,7 @@ If a server pause falls inside an episode, the episode is kept, marked `server_p
 Normal is 50 ms at 30 fps. Every frame sent from 10.000 s onwards takes 180 ms to arrive. From the frame sent at 12.000 s onwards, latency falls to 70 ms.
 
 - The increase is 130 ms, so the frames are late. They last longer than 200 ms, so an episode starts.
-- `t_onset = 10.000 + 0.050 + 0.100 = 10.150 s`
+- `t_onset = 10.000 + 0.050 + 0.100 = 10.150 s`, `t_rise = 10.000 + 0.050 + 0.050 = 10.100 s`
 - At 70 ms the increase is 20 ms, so those frames are clear. The first one arrives at 12.070 s, but the last late frame (sent at 11.967 s) is decided only at `11.967 + 0.150 = 12.117 s`. By 4.5, `t_end = 12.117 s`
 - No frame exceeded 600 ms, so `miss = 0`.
 
@@ -92,7 +93,7 @@ Normal is 50 ms at 30 fps. Every frame sent from 10.000 s onwards takes 180 ms t
 One row per episode:
 
 ```
-run_id, client_id, t_onset, t_end, normal_ms, max_increase_ms, late_frames, missing_frames, miss, server_pause, open_at_end
+run_id, client_id, t_rise, t_onset, t_end, normal_ms, max_increase_ms, late_frames, missing_frames, miss, server_pause, open_at_end
 ```
 
 For each client, also record its normal latency and the total time spent congested, ambiguous and not congested.
@@ -125,9 +126,24 @@ A late frame is confirmed if one of these is true:
 
 - **Queue:** The total time its last-arriving packet waited in routers is at least half of the increase. Waiting time per packet = dequeue − enqueue − any delay deliberately added at that link.
 - **Drop:** One of its packets was dropped because a queue was full or by AQM. Deliberately injected loss does not count.
-- **Waiting at the server:** While the frame waited at the server, or before it was discarded there, other packets of the same client waited more than 5 ms in a router or were dropped there. If the frame arrived, its server and router waiting time together must also be at least half of the increase.
+- **Waiting at the server:** While the frame waited at the server, or before it was discarded there, at least a quarter of the other packets of the same client that were on their way waited more than 5 ms in a router or were dropped there. If the frame arrived, its server and router waiting time together must also be at least half of the increase.
 
 An episode is confirmed if at least half of its late frames are confirmed. The 5 ms value is CoDel's target queueing delay ([RFC 8289](https://www.rfc-editor.org/rfc/rfc8289.txt)). "At least half" is a proposal and is also reported at 25% and 75%.
+
+The late frames that are not confirmed get one of two other causes: **cca** (the frame waited at the server while the network was free: the congestion controller held it back) or **other** (injected loss or jitter). `evaluation/truth/cause.py` writes the cause of every episode. It is used for scoring and for the table below, never for the label (user, 2026-12-25).
+
+The same file set gives the cause over time, because one congestion can have several (user, 2026-12-25). Every episode is cut into parts of at least 200 ms:
+
+| Part | Meaning |
+|---|---|
+| **network** | Queueing, drops, or waiting because of them |
+| **recovering** | The network is free again, the sender still slow: real congestion came directly before |
+| **slow sender** | The network is free and was not congested before: the CCA reacts to random loss or slows down for its own measurement (ProbeRTT) |
+| **other** | Injected loss or jitter delayed the frame on the path |
+
+Whether the last three count as congestion is still open; it depends on their share in the real runs.
+
+"A quarter" was chosen on the pilot after seeing results: with a single packet, the client's own keyframe is enough to blame the network; with half, real overload behind PIE is blamed on the CCA. Report the table for a tenth and a half too.
 
 The stream ID shows which frame a packet belongs to. Runs with an invalid router trace are left out of this table but are still labelled. Episodes that pass through a router output without a trace are listed separately as "could not be checked".
 
@@ -173,4 +189,4 @@ The stream ID shows which frame a packet belongs to. Runs with an invalid router
 
 ## 10. Open items
 
-- Final values for the proposals in section 3, after the pilot runs.
+- Whether a slowdown of the CCA itself, without network congestion, should be called congestion. First its share is measured in the real runs.

@@ -9,9 +9,9 @@ We check every step of the testbed in order. Each step goes theory, code, test, 
 | 3 | Run: network, video sending, background traffic | done (bitrate rule open) | **written** | **done**: unit tests and 9 pilot runs |
 | 4 | Recording | done | done (two small fixes) | **done**: 9 pilot runs |
 | 5 | Health check | done | done | **done**: 27 broken copies of a run, and all runs on disk. The recording of the settings and the code version waits for the next run |
-| 6 | Ground truth | - | - | - |
-| 7 | Detector | - | - | - |
-| 8 | Detector scoring | - | - | - |
+| 6 | Ground truth | done (CCA question postponed) | done | **done**: independent calculation, pilot runs |
+| 7 | Detector (GCC only) | done | done | **done**: same states as libwebrtc, pilot runs |
+| 8 | Detector scoring | done | done | **done**: hand-made cases, copy of the pilot |
 | 9 | Grouping | - | - | - |
 | 10 | Grouping scoring | - | - | - |
 | 11 | Report | - | - | - |
@@ -94,9 +94,95 @@ We check every step of the testbed in order. Each step goes theory, code, test, 
 - [x] Five more checks (user, 2026-12-25): the network settings that `tc` reports are the planned ones; the CCA and the video rate are the planned ones; every frame arrived or was cancelled; the wall clock did not move; the code version is written down. Nine more broken copies, all noticed, and no false alarm on the pilot. The settings of 13 plans were also installed with the real `tc` on dummy interfaces: all the same as planned
 - [x] Warnings, apart from the check: ctrl was congested, a client without a normal latency, an expected client that was never congested, uncommitted code. They never cause a new recording, because that would pick the results. The pilot prints them
 - [ ] Next run: look at `qdiscs.txt` (now both ends of every link, with the link rates) and `code.json`. Older runs have neither, so the check now calls them faulty for that
-- [ ] The campaign runner should print the warnings too
+- [x] Every runner prints the warnings (`quiclab/campaign.py`)
 - The limits are in the file, with the normal values next to them. They are set by hand, far from the normal values
-- [ ] The Hayes and FlowBot runners do not call the check yet. Do it with the campaign runner
+- [x] The Hayes and FlowBot runners call the check (`quiclab/campaign.py`)
+
+## Step 6: Ground truth
+
+**Question:** does the label mean what we say, and does it depend much on the values we chose?
+
+Theory pass, measured on pilot `2026-12-25_2249` from the frame logs and the planned events only (no router data). "Normal runs" are the 7 without p5 (1 % loss) and p8 (RED), one run per setting.
+
+- In the normal runs 75 of 77 expected (client, event) pairs are labelled. In the other two (fq_codel, 2.5 Mb/s clients) 90 % of the frames were less than 60 ms late, so there was nothing to label
+- 41 episodes of the normal runs lie outside the events that should congest: 30 follow the 150 ms burst at 78 s (0.2-3 s long), 10 are in the BBRv3 run with jitter, 1 is during the mild load
+- The values matter little: `LATE` 75-200 ms finds 74-75 of 77 and gives 11.3-12.6 % congested time (12.3 % now). `BASE_PCT` 5-50 changes almost nothing. `LATE` 50 or `HOLD` 100 label ctrl more often (4 instead of 1). `HOLD` 300 halves the episodes outside events (20) and loses one pair
+- Random loss alone gives no label: ctrl with 1 % loss has 14 % late frames and no episode
+- An episode ends at most 0.5 s after its last late frame. Ambiguous time is 1.3 %
+
+Decided (user, 2026-12-25), coded and tested:
+- [x] All values of section 3 stay. The full table and the random-loss result are in `NOTES.md` for the paper
+- [x] Every episode has `t_rise`, the time the latency started to rise. Step 8 uses it: an alarm between `t_rise` and `t_onset` is early, not false
+- [x] The health check warns when a client's normal is more than 50 ms above its planned path delay (pilot: 0-24 ms), and when a client is still congested from before as the next event starts
+- [x] A separate calculation from the text of the spec gives the same 179 episodes for 65 clients
+
+Open:
+- [ ] 14 of 179 episodes start less than 1 s after the previous one. In 13 of them no new event started between the two: one congestion paused and came back. Once (p4, BBRv3 with jitter) an event started 0.4 s after a slowdown of the CCA itself. More time between events (`TODO.md`) cannot remove these, so step 8 decides whether the scorer joins them
+- [ ] The question about the CCA (below) and the renewed event table in `TODO.md`
+
+## Step 7: Detector
+
+**Question:** does the GCC-based detector work correctly? Its performance matters less for now (user, 2026-12-25). Our own detector is not decided.
+
+- [x] `evaluation/detector/gcc.py` reads a run and writes `<RUN>/detector/gcc.csv` (every alarm, timed when the ACK reaches the sender)
+- [x] Compared with libwebrtc's own source, compiled and fed the same packets: no difference in 213,496 updates of 65 recorded clients and 38,036 updates of 200 made-up traces. Before that, 2 recorded clients differed by one update each, from rounding at exactly 5 ms; the detector now counts in whole us
+- [x] First look on pilot `2026-12-25_2249` (not the final scorer). Six runs without jitter, loss or RED: an alarm in 91 of 94 episodes (chance 29-48 % per run, alarms shifted in time), a median of 0.2-0.3 s after the latency starts to rise; 28 came before the label starts. 300 false alarms per hour of calm time; about a third fall in or just after a load event, more than a third within 300 ms of a keyframe. ctrl: none
+- With jitter, loss or RED (p4, p5, p8) an alarm in only 38 of 85 episodes. Most of the extra episodes there come from the CCA itself
+- An alarm lasts 0.1-0.2 s and covers 2-20 % of the congested time. GCC marks the start only. Step 8 must decide what is scored: the start, or also the duration
+- [ ] Our log gives GCC one packet per ACK, about 13 % of the packets; libwebrtc sees all. With one value per 5 ms of sending (from `-owd.csv`) false alarms fall from 279 to 195 and those near a keyframe from 105 to 24, with the same episodes found (92 of 94). Proposal: log the receive time of every packet and use it. Needs new runs
+
+## Additions to steps 3-7 (approved by the user, coded and tested 2026-12-25)
+
+- [x] The server logs the arrival of every packet (`owd_us` in `-pktacks.csv`), and GCC uses all of them. Tested on loopback with 6 CCAs. The effect on a real run is still to be seen; older runs are read as before
+- [x] `evaluation/truth/cause.py`: the cause of every episode from the router records, for scoring only
+- [x] `quiclab/campaign.py`: the one way to start a run, check it, print the warnings and record a bad one once more. Pilot, K8, Hayes and FlowBot use it. Not tried with a real run yet
+
+First causes, pilot `2026-12-25_2249` (one run per setting, so a first indication for the postponed CCA question):
+
+| Runs | Episodes | Caused by the CCA | Share of the congested time |
+|---|---|---|---|
+| 7 runs without p5 and p8 | 120 | 12 (9 of them BBRv3 with jitter) | 4 % |
+| p5: BBRv2, 1 % loss | 44 | 34 | 70 % |
+| p8: CUBIC, RED | 15 | 5 | 37 % |
+
+GCC against the cause, 7 runs: an alarm within 0.5 s of the rise in 96 % of the 108 network episodes (chance 7 %) and in 17 % of the 12 CCA episodes (chance 10 %). It sees queues, not a slow sender.
+
+## Step 8: Detector scoring
+
+- [x] Rules approved by the user (2026-12-25) and written in [detector-scoring](design/detector-scoring.md): found = an alarm within 1 s of the rise; a later one is neither found nor false; episodes less than 1 s apart are one; network congestions are the main result
+- [x] `evaluation/scoring/detector.py`, the one scorer. Tested on hand-made cases and on a copy of pilot `2026-12-25_2249`
+- [x] The cause is written for every part of an episode (user): network, recovering, slow sender, other
+
+First result, GCC on the pilot (one run per setting; one packet per ACK, as recorded then). Mean over the 9 runs:
+
+| Started by | Congestions | Found within 1 s | Chance | False alarms per clear hour |
+|---|---|---|---|---|
+| Network | 136 | 87 % | 12 % | 319 |
+| Slow sender | 27 | 0 % | 5 % | |
+| Other | 2 | 0 % | 10 % | |
+
+In the 7 runs without p5 and p8: 104 of 109 network congestions (chance 14 %).
+
+Share of the congested time in those 7 runs: network 79 %, **recovering 20 %**, slow sender 0.4 %. So the CCA rarely starts a congestion there, but often makes it longer. With p5 (BBRv2, 1 % loss) recovering is 114 of 237 s and slow sender 42 s; random loss probably slows the recovery there. With p8 (CUBIC, RED) recovering is 52 of 133 s.
+
+Open:
+- [ ] Do recovering and slow sender count as congestion? Decided with their share in the real runs (user)
+- [ ] Why the CCAs recover so slowly (see "find out why" below)
+
+## Test night
+
+Test night, after all steps are finished (user, 2026-12-25): special scenarios whose right answer is known, the user starts them, then we check every step with them. About 40 runs, 1.5 hours at the pilot's speed.
+
+| Scenario | Checks | Right answer |
+|---|---|---|
+| Empty network, 4 CCAs, long | CCA slowing down by itself, false alarms | no congestion at all |
+| Path delay +30, +70, +150 ms for 3 s, nothing else | label and its timing | clear, ambiguous, congested for exactly that time |
+| Load 90, 100, 110, 120, 130 % | from which load on there is congestion | none at 90 %, all at 130 % |
+| Only random loss, only jitter, 4 CCAs | share of the CCA, label, detector | no network congestion |
+| Same scenario, 4 CCAs, 3 seeds | how much results change by chance | similar results |
+| Events 10 s apart | the spacing rule | every congestion ends before the next event |
+| Two bottlenecks at the same moment; one shared by all | grouping | two groups; one group |
+| A client killed, the server stopped for 1 s | health check | reported as a fault |
 
 ## Notes for later steps
 
