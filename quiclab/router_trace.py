@@ -713,7 +713,7 @@ def trace_tables(run_dir: Path, ifaces: list[str]):
     for iface in ifaces:
         path = packets_path(run_dir / TRACE_DIR, iface)
         if path.exists():
-            yield iface, read_packets(path, usecols=["kind", "t_enq_ns", "t_deq_ns", "saddr", "daddr", "proto", "len"])
+            yield iface, read_packets(path, usecols=["kind", "t_enq_ns", "t_deq_ns", "t_drop_ns", "saddr", "daddr", "proto", "len"])
 
 
 def match_run(run_dir: Path, tables, flows: dict[str, tuple[str, str, str]]) -> dict[tuple[str, str], dict]:
