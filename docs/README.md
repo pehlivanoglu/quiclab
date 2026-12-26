@@ -19,6 +19,7 @@ parts removed.
 | [design/experiment-matrix.md](design/experiment-matrix.md) | the K8 campaign, starting point for the new one: which scenarios and why ([references](design/experiment-matrix-references.md)) |
 | [design/testbed.md](design/testbed.md) | traffic, link sizing, events, queues |
 | [design/ground-truth.md](design/ground-truth.md) | when a client counts as congested |
+| [design/grouping.md](design/grouping.md) | which clients are congested on the same link, and how groupings are scored |
 | [design/ground-truth-obsolete.md](design/ground-truth-obsolete.md) | old ground truths and lessons for the scorer; the papers' own truths |
 | [design/packet-trace.md](design/packet-trace.md) | per-packet router trace |
 | [design/per-flow-queue-counters.md](design/per-flow-queue-counters.md) | client queues under fq_codel and cake |
@@ -35,9 +36,9 @@ quiclab/
 ├── simulation/      ns-3 simulation; batch_guard.py keeps batches away from testbed runs
 ├── experiments/     what we run: pilot.py, k8/ (last campaign, reference for the new one)
 ├── evaluation/      what we compute from a recorded run
-│   ├── truth/       who was congested and when; the ground truths of the baseline papers
+│   ├── truth/       who was congested, when, why and on which link; the ground truths of the baseline papers
 │   ├── detector/    GCC-based detector
-│   ├── scoring/     the one detector scorer ([rules](design/detector-scoring.md))
+│   ├── scoring/     the one detector scorer ([rules](design/detector-scoring.md)) and the one grouping scorer ([rules](design/grouping.md))
 │   └── baselines/   methods and scenarios of other papers
 ├── configs/         example topologies and scenarios, capacity traces
 ├── tests/           unit tests; probes/ = checks that need a privileged container

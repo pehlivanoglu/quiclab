@@ -12,8 +12,8 @@ We check every step of the testbed in order. Each step goes theory, code, test, 
 | 6 | Ground truth | done (CCA question postponed) | done | **done**: independent calculation, pilot runs |
 | 7 | Detector (GCC only) | done | done | **done**: same states as libwebrtc, pilot runs |
 | 8 | Detector scoring | done | done | **done**: hand-made cases, copy of the pilot |
-| 9 | Grouping | - | - | - |
-| 10 | Grouping scoring | - | - | - |
+| 9 | Grouping: rules and ground truth, no method of our own | done | done | **done**: made-up cases, pilot runs; two links at once waits for the new scenarios |
+| 10 | Grouping scoring | done (fq_codel later) | done | **done**: made-up cases, copy of the pilot; two links at once waits for the new scenarios |
 | 11 | Report | - | - | - |
 | 1-2 | Scenario design and preparation (**last**, user) | first look done | - | - |
 | - | Simulation: same changes as the testbed (**very last, must be done**, user) | - | - | - |
@@ -169,6 +169,27 @@ Open:
 - [ ] Do recovering and slow sender count as congestion? Decided with their share in the real runs (user)
 - [ ] Why the CCAs recover so slowly (see "find out why" below)
 
+## Step 9: Grouping
+
+**Goal of this step (user, 2026-12-26):** set the rules and the theory right, not develop a method. We have no grouping method of our own; the methods of other papers (DCW, RFC 8382, Hayes, FlowMate, FlowBot's dcSBD) are in `evaluation/baselines/`.
+
+Theory set by the user on 2026-12-26, coded and checked on the pilot. Rules, values and the check: [design/grouping.md](design/grouping.md).
+
+- [x] A group = the clients congested on the same link at the same moment. Who and when: the congestion ground truth. Where: the router records
+- [x] A client is congested at one link at a time; the scenarios must guarantee it (`TODO.md`)
+- [x] Code `evaluation/truth/groups.py` with tests; the cause results did not change
+- [x] Clients that come and go: DCW, RFC 8382, Hayes and dcSBD stopped with an error in `p6` and `p7`. Now every client takes part from its own start to its own end (`run_reader.Run.span`). The methods themselves are unchanged. In the 7 runs where nobody comes or goes, DCW, both RFC 8382 versions and Hayes give the same files as before; dcSBD draws at random without a seed, and with a fixed seed it is the same too (3 runs)
+- Scenarios need two or more links congested at the same moment and some congestions of 30 s or more (Hayes's method gives its first answer after 10.5 s of data, RFC 8382 as we run it after 21 s). Both are in `TODO.md`
+
+## Step 10: Scoring of the grouping
+
+Rules approved by the user on 2026-12-26, code `evaluation/scoring/grouping.py` with tests. Everything is in [design/grouping.md](design/grouping.md).
+
+- [x] Tested on made-up cases and on a copy of the pilot with 6 methods. `exact` computed a second time in another way: 36 values, largest difference 0.0014
+- [ ] **fq_codel needs a different scoring** (user, 2026-12-26: later). It is in `TODO.md`
+- [ ] The second question (who shared a link during the whole run) has no measure yet
+- The pilot has one congested link at a time, so "all in one group" gets 100 %. Its numbers say nothing about how good a method is
+
 ## Test night
 
 Test night, after all steps are finished (user, 2026-12-25): special scenarios whose right answer is known, the user starts them, then we check every step with them. About 40 runs, 1.5 hours at the pilot's speed.
@@ -187,7 +208,6 @@ Test night, after all steps are finished (user, 2026-12-25): special scenarios w
 ## Notes for later steps
 
 - Step 6: the event table in `TODO.md` (section 1) comes from the first pilot, before the sender and queue changes. Renew it. The parameters are still proposals
-- Steps 7-10: only the GCC algorithm and the baselines of other papers exist. No reader for GCC, no scorer, no grouping of our own
 - [ ] Step 6, **postponed** (user, 2026-12-25): is it congestion when the CCA slows down by itself and the network is not congested? Options: yes; no; keep the label and mark the cause as "CCA". First measure in the real runs how often it happens (share of episodes and of congested time, per CCA), then decide
 - [ ] Step 6: find out why the CCAs slow down by themselves. Known so far, from the pilots: BBRv2 lowers its rate estimate after rounds with loss; BBRv3's ProbeRTT with jitter; CUBIC after a few RED drops on a long path (see "To decide" in step 3)
 - Step 6: BBRv3's ProbeRTT gave even ctrl, whose path is empty, a congested label once (0.2 s, 10 ms jitter, second pilot)

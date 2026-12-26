@@ -7,7 +7,7 @@ Version: 5, 25 December 2026
 ## 1. Scope
 
 - Ultra low latency live video sent from one server to many clients. The server works like an edge CDN server: frames arrive ready and the server fans them out. There is no encoder.
-- The label is **per flow**. Which flows share a bottleneck is outside this spec.
+- The label is **per flow**. Which flows share a bottleneck is in [grouping.md](grouping.md).
 - The label is built only from **latency measured at the client**. Router data (GT-Q) is not part of the label. Its only use is described in section 6.
 
 ## 2. Required data
