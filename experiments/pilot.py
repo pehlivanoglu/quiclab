@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pilot of the congestion ground truth (docs/design/ground-truth.md): six short runs, about 13 minutes. The user starts it.
+"""Pilot of the congestion ground truth (docs/design/ground-truth.md): nine short runs, about 20 minutes. The user starts it.
 
     .venv/bin/python experiments/pilot.py --plan-only          # write and check the plans in a temporary folder, run nothing
     .venv/bin/python experiments/pilot.py --run [CAMPAIGN]     # default .runs/<date>_gt-pilot; the same folder resumes
@@ -40,6 +40,9 @@ RATE = {"a1": 6000, "a2": 2500, "a3": 4000, "a4": 8000, "b1": 2500, "b2": 6000, 
 DELAY = {"a1": 10, "a2": 25, "a3": 45, "a4": 75, "b1": 20, "b2": 45, "ctrl": 15}                   # one way, access link, ms
 LONG = {"a1": 60, "a2": 70, "a3": 85, "a4": 95, "b1": 65, "b2": 95, "ctrl": 80}
 FIRST_HOP_MS, MAX_OWD_MS = 5, 100
+PFIFO_MS = 150
+CROSS_RTT_MS = {"core": 30, "a": 40}          # base RTT of the cross traffic, half on each host
+DROP_TO = 4.0                                # Mb/s of a1's own link during "access-drop"
 CORE, LEAF_A, LEAF_B, ACCESS = 60.0, 40.0, 30.0, 40.0                                              # Mb/s
 VIDEO_WIRE, UDP_WIRE = 1.05, 1.035          # bytes on the wire per payload byte
 DURATION = 95
@@ -51,7 +54,6 @@ class Run:
     name: str
     cc: str
     aqm: str = "pfifo"
-    queue_ms: float = 50
     delay: str = "short"
     jitter_ms: float = 0
     loss_pct: float = 0
@@ -59,12 +61,15 @@ class Run:
 
 
 RUNS = (
-    Run("p1-bbr2-pfifo50", "bbr2"),
-    Run("p2-cubic-pfifo100", "cubic", queue_ms=100),
+    Run("p1-bbr2-pfifo", "bbr2"),
+    Run("p2-cubic-pfifo", "cubic"),
     Run("p3-bbr3-codel", "bbr3", "codel"),
-    Run("p4-copa-jitter", "copa", jitter_ms=10),
-    Run("p5-cubic-long-loss1", "cubic", delay="long", loss_pct=1),
+    Run("p4-bbr3-pfifo-jitter", "bbr3", jitter_ms=10),
+    Run("p5-bbr2-pfifo-long-loss1", "bbr2", delay="long", loss_pct=1),
     Run("p6-bbr2-pie-long-tcp-churn", "bbr2", "pie", delay="long", churn=True),
+    Run("p7-copa-pfifo-tcp-churn", "copa", churn=True),
+    Run("p8-cubic-red", "cubic", "red"),
+    Run("p9-copa-fqcodel", "copa", "fq_codel"),
 )
 
 
@@ -73,7 +78,10 @@ def packets(mbps: float, ms: float) -> int:
 
 
 def queue(run: Run, mbps: float) -> dict:
-    return ({"aqm": "pfifo", "queue_limit_packets": packets(mbps, run.queue_ms)} if run.aqm == "pfifo"
+    if run.aqm == "red":         # thresholds 15 / 45 ms, limit 150 ms, as in experiments/k8/parts.py
+        return {"aqm": "red", "queue_limit_packets": packets(mbps, 150), "ecn": False,
+                "red_min_bytes": round(mbps * 1e6 / 8 * 0.015), "red_max_bytes": round(mbps * 1e6 / 8 * 0.045)}
+    return ({"aqm": "pfifo", "queue_limit_packets": packets(mbps, PFIFO_MS)} if run.aqm == "pfifo"
             else {"aqm": run.aqm, "queue_limit_packets": 1000, "ecn": False})
 
 
@@ -111,9 +119,12 @@ def plan(run: Run) -> tuple[dict, dict, list[dict]]:
              {"from": "r1", "to": "ra", "forward": {"bandwidth_mbps": LEAF_A}},
              {"from": "r1", "to": "rb", "forward": {"bandwidth_mbps": LEAF_B}},
              {"from": "ra", "to": "r2", "forward": {"bandwidth_mbps": ACCESS}},
+             *({"from": f"tx-{x}", "to": r, "forward": {"delay_ms": rtt / 2}} for (x, rtt), r in zip(CROSS_RTT_MS.items(), ("r0", "r1"))),
+             *({"from": r, "to": f"rx-{x}", "reverse": {"delay_ms": rtt / 2}} for (x, rtt), r in zip(CROSS_RTT_MS.items(), ("r1", "ra"))),
              *({"from": router[c], "to": c, "forward": access(c), "reverse": access(c)} for c in RATE)]
     egress = {"r0": {"r1": CORE}, "r1": {"ra": LEAF_A, "rb": LEAF_B}, "ra": {"r2": ACCESS}}
     routers = {r: {"aqm": "pfifo", "egress": {n: queue(run, c) for n, c in e.items()}} for r, e in egress.items()}
+    routers["ra"]["egress"]["r2"] = queue(run, DROP_TO)      # a limit is in packets: 150 ms at 40 Mb/s would be 1.5 s after the drop
 
     def burst(at: float, eid: str, route: str, clients, capacity: float, load: float, seconds: float) -> dict:
         rate = cross(clients, capacity, load)
@@ -125,7 +136,7 @@ def plan(run: Run) -> tuple[dict, dict, list[dict]]:
               {"at_s": 25, "type": "flow", "kind": "tcp", "id": "leaf-over", "route": "leaf-a", "duration_s": 6, "cc": "cubic",
                "parallel": 8} if run.churn else burst(25, "leaf-over", "leaf-a", A, LEAF_A, 1.3, 6),
               burst(43, "core-over", "core", both, CORE, 1.3, 6),
-              {"at_s": 61, "type": "link", "from": "ra", "to": "r2", "bandwidth_mbps": 4, "label": "access-drop"},
+              {"at_s": 61, "type": "link", "from": "ra", "to": "r2", "bandwidth_mbps": DROP_TO, "label": "access-drop"},
               {"at_s": 66, "type": "link", "from": "ra", "to": "r2", "bandwidth_mbps": ACCESS, "label": "access-back"},
               burst(78, "short", "leaf-a", A, LEAF_A, 3.0, 0.15)]
     if run.churn:

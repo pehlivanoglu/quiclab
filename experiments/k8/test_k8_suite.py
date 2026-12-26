@@ -101,14 +101,31 @@ def test_mix_aqm_map(tmp_path):
                 assert q["aqm"] == k8.mix_map("U3")[name]
 
 
-def test_pfifo_depth_levels(tmp_path):
-    for depth in (50, 100):
-        row = next(r for r in ROWS if r.aqm == f"pfifo{depth}")
+def test_every_pfifo_queue_is_150_ms(tmp_path):
+    seen = 0
+    for row in (r for r in ROWS if r.aqm in ("pfifo", "mix") and r.block == "main"):
         _, scen, _, meta, _ = _plan(row, tmp_path)
-        assert meta["pfifo_limit_ms"] == depth
-        e = next(e for e in meta["egress"].values() if e["shaped"])
-        r, b = e["hop"].split("->")
-        assert scen["routers"][r]["egress"][b]["queue_limit_packets"] == max(20, k8.P.ms_to_pkts(e["C_e_mbps"], depth))
+        assert meta["pfifo_limit_ms"] == 150
+        for e in (e for e in meta["egress"].values() if e["shaped"]):
+            r, b = e["hop"].split("->")
+            q = scen["routers"][r]["egress"][b]
+            if q["aqm"] == "pfifo":
+                seen += 1
+                assert 150 <= q["queue_limit_packets"] * 12 / e["C_e_mbps"] < 151
+    assert seen > 20
+
+
+def test_background_paths_have_a_base_rtt_of_20_to_50_ms(tmp_path):
+    rtts = set()
+    for rid in ("M001", "M017", "M050", "J05"):
+        _, scen, topo, meta, _ = _plan(BY[rid], tmp_path)
+        delay = {(c["from"], c["to"], way): c.get(way, {}).get("delay_ms", 0) for c in scen["links"] for way in ("forward", "reverse")}
+        for route in topo["traffic"]["routes"].values():
+            tx, a, b, rx = route["path"]
+            assert delay[(a, b, "forward")] == delay[(a, b, "reverse")] == 0, "no netem on the traced egress"
+            assert delay[(tx, a, "reverse")] == delay[(b, rx, "forward")] == 0, "the delay sits on the hosts"
+            rtts.add(delay[(tx, a, "forward")] + delay[(b, rx, "reverse")])
+    assert len(rtts) > 5 and all(20 <= x <= 50.01 for x in rtts)
 
 
 @pytest.mark.parametrize("aqm", ["pie", "codel", "mix"])

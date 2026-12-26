@@ -16,7 +16,7 @@ rate in Mb/s). parts.py holds the building blocks. Here:
 - path profiles D1-D5 at the IETF RMCAT levels (RFC 8867 one-way delays; RFC 8868 jitter: normal truncated at
   +-3 sigma, order kept);
 - AQM `mix`: the root egress PIE, the other shaped egresses pfifo / CoDel alternating in depth order (PAR3: pfifo,
-  CoDel, PIE); pfifo50 / pfifo100: pfifo at 50 / 100 ms;
+  CoDel, PIE); pfifo is always 150 ms (the design's pfifo50 / pfifo100 rows both become this);
 - event families surge / ramp / tcp / web / persist, targets rotating over the link depths; join families sjoin / hjoin /
   hchurn (4 churn roles per leaf);
 - a recording with a fault (quiclab/recording.py) moves out and is recorded again; three in a row stop the campaign.
@@ -137,7 +137,7 @@ def load_rows(path: Path = MATRIX_CSV) -> list[Row]:
     out = []
     for r in csv.DictReader(path.open()):
         out.append(Row(r["id"], r["block"], r["twin_of"], int(r["seed"]), r["topology"], int(r["clients"]),
-                       [int(x) for x in r["leaves"].split("/")], r["event"], r["path"], r["aqm"], r["cc"], r["abr"],
+                       [int(x) for x in r["leaves"].split("/")], r["event"], r["path"], aqm_of(r["aqm"]), r["cc"], r["abr"],
                        r["bg"], float(r["s"]), float(r["U"]), float(r["loss_pct"] or 0),
                        [float(x) for x in r["client_rates_mbps"].split()]))
     return out
@@ -230,11 +230,9 @@ def depth_of(row_or_topo: str) -> dict[str, int]:
 
 # ---------------------------------------------------------------- AQM
 
-def aqm_of(row: Row) -> tuple[str, float]:
-    """(qdisc name or 'mix', pfifo limit ms)."""
-    if row.aqm.startswith("pfifo"):
-        return "pfifo", float(row.aqm[5:] or P.PFIFO_MS)
-    return row.aqm, P.PFIFO_MS
+def aqm_of(name: str) -> str:
+    """qdisc name or 'mix'. The design file still says pfifo50 / pfifo100; there is one pfifo depth now (PFIFO_MS)."""
+    return "pfifo" if name.startswith("pfifo") else name
 
 
 def mix_map(topology: str) -> dict[str, str]:
@@ -249,11 +247,10 @@ def mix_map(topology: str) -> dict[str, str]:
 
 
 def routers(t: P.Topo, row: Row) -> dict:
-    name, pfifo_ms = aqm_of(row)
-    if name != "mix":
-        return P.router_queues(t, lambda hop: name, name, pfifo_ms)
+    if row.aqm != "mix":
+        return P.router_queues(t, lambda hop: row.aqm, row.aqm)
     by_hop = {e.hop: mix_map(row.topology)[n] for n, e in t.egress.items() if e.shaped}
-    return P.router_queues(t, lambda hop: by_hop.get(hop, "pfifo"), "pfifo", pfifo_ms)
+    return P.router_queues(t, lambda hop: by_hop.get(hop, "pfifo"), "pfifo")
 
 
 # ---------------------------------------------------------------- events
@@ -398,15 +395,14 @@ def plan_run(row: Row, gen: Path, campaign: str, abr_pending: bool = False) -> P
     topo.write_text(yaml.safe_dump(t.topo, sort_keys=False))
     (gen / f"{row.name}-windows.json").write_text(json.dumps(windows, indent=1))
     bad = violations(t, row)
-    qname, pfifo_ms = aqm_of(row)
-    mix = mix_map(row.topology) if qname == "mix" else None
+    mix = mix_map(row.topology) if row.aqm == "mix" else None
     meta = {"campaign": f"k8-{campaign}", "block": row.block, "id": row.id, "twin_of": row.twin_of or None,
             "type": row.event, "variant": row.id, "topology": row.topology.lower(),
             "topology_opts": {"clients": row.clients, "leaves": row.leaves}, "point": "custom",
             "aqm": row.aqm, "aqm_by_egress": mix, "cc": CC[row.cc], "cc_label": row.cc,
             "abr": row.abr, "abr_pending": abr_pending, "send_buffer_ms": SEND_BUFFER_MS,
             "rep": row.rep, "design_seed": row.design_seed or row.seed, "seed": row.seed, "video_seed": row.seed, "duration_s": duration,
-            "s": row.s, "U": row.U, "bg_mode": row.bg, "pfifo_limit_ms": pfifo_ms, "stimulus": row.event,
+            "s": row.s, "U": row.U, "bg_mode": row.bg, "pfifo_limit_ms": P.PFIFO_MS, "stimulus": row.event,
             "path_profile": row.path, "jitter_ms": PATHS[row.path][1], "jitter_distribution": JITTER_DIST,
             "one_way_delay_ms": dict(zip(sorted(t.rates, key=list(t.rates).index), one_way_delays(row.path, row.clients, row.seed))),
             "loss_pct": row.loss_pct,
@@ -445,22 +441,22 @@ def smoke_rows(which: str, rows: list[Row]) -> list[Row]:
     base = by["M001"]
     if which == "rate":    # HTB at high rates + host load: the heaviest designs, 240 s each
         return [short(r, f"G{i + 1}", 240.0) for i, r in enumerate(heaviest([r for r in rows if r.abr != "on"], 6))]
-    if which == "cc":      # every CCA under real shaping: SPLIT2, 8 clients, surges, pfifo50, 180 s
+    if which == "cc":      # every CCA under real shaping: SPLIT2, 8 clients, surges, pfifo, 180 s
         ref = next(r for r in rows if r.topology == "SPLIT2" and r.clients == 8)
-        return [short(ref, f"CC-{cc}", 180.0, cc=cc, event="surge", aqm="pfifo50", path="D2-default", bg="cbr",
+        return [short(ref, f"CC-{cc}", 180.0, cc=cc, event="surge", aqm="pfifo", path="D2-default", bg="cbr",
                       abr="off", loss_pct=0.0) for cc in CC]
     if which == "topo":    # every topology at 20 clients, calm-ish (one surge family), 120 s
         out = []
         for topo in TOPOS:
             r = next(x for x in rows if x.topology == topo and x.clients == 20 and x.block == "main")
-            out.append(short(r, f"T-{topo}", 120.0, event="surge", aqm="pfifo50", abr="off", loss_pct=0.0))
+            out.append(short(r, f"T-{topo}", 120.0, event="surge", aqm="pfifo", abr="off", loss_pct=0.0))
         return out
     if which == "events":  # every event family, mix AQM, loss, join, churn on U4 / U3, 150 s
         ref = next(r for r in rows if r.topology == "U4" and r.clients == 12 and r.block == "main")
-        out = [short(ref, f"E-{f}", 150.0, event=f, aqm="pfifo50", abr="off", loss_pct=0.0)
+        out = [short(ref, f"E-{f}", 150.0, event=f, aqm="pfifo", abr="off", loss_pct=0.0)
                for f in ("surge", "ramp", "tcp", "web", "persist")]
         out.append(short(ref, "E-mix", 150.0, event="surge", aqm="mix", abr="off", loss_pct=0.0))
-        out.append(short(ref, "E-loss", 150.0, event="surge", aqm="pfifo50", abr="off", loss_pct=1.0))
+        out.append(short(ref, "E-loss", 150.0, event="surge", aqm="pfifo", abr="off", loss_pct=1.0))
         for j in ("J02", "J04", "J05"):
             out.append(short(by[j], f"E-{by[j].event}-{by[j].topology}", 480.0 if by[j].event == "hchurn" else 150.0))
         return out

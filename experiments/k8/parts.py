@@ -29,7 +29,7 @@ TCP_WIRE = (1448 + 52 + 14) / 1448           # (M) tc bytes per TCP goodput byte
 FLOW_MBPS = 2.5                              # (S) size of one background, surge or on-off flow
 MAX_FLOWS = 200                              # (T) flows per traffic event (schema limit 256): above 500 Mb/s they grow
 PKT_BITS = 12000                             # (S) 1500 B packets
-PFIFO_MS, PFIFO_MIN_PKTS = 50.0, 20          # (S)
+PFIFO_MS, PFIFO_MIN_PKTS = 150.0, 20         # (S, user 2026-12-25) the only pfifo setting
 RED_MIN_MS, RED_MAX_MS, RED_LIMIT_MS = 15.0, 45.0, 150.0     # (S)
 AQM_LIMIT_MS, AQM_MIN_PKTS = RED_LIMIT_MS, 1000              # (S, user 2026-12-25) hard limit of the PIE / CoDel queue
 U3, D3 = (1.05, 1.15, 1.3), (2.0, 5.0, 10.0)                 # (S) event load and duration levels
@@ -37,6 +37,7 @@ WARMUP_S, GAP_S, TAIL_S = 15.0, (10.0, 15.0), 10.0           # (S)
 FEED_MS, FEED_MBPS = 5.0, 1000.0             # (S) publisher -> first router
 CTRL_KBPS, CTRL_MBPS, CTRL_MS = 2500, 50.0, 20.0             # (S) sub-ctrl
 UNSHAPED_MBPS = 10000.0                      # (T) unshaped / source / sink links: never the bottleneck
+BG_RTT_MS = (20.0, 50.0)                     # (S, user 2026-12-25) base RTT of a background path; without it TCP reacts within 1 ms
 RAMP_UP_S, RAMP_HOLD_S, RAMP_STEP_S = 5.0, 5.0, 0.5          # (S)
 JOIN_UP_S, JOIN_HOLD_S, JOIN_DOWN_S = 15.0, 15.0, 10.0       # (S)
 ASV_KEY_MS, ASV_P_MS = 5.85, 1.16            # (M) median emission time of a 5000 kb/s keyframe / P-frame
@@ -140,13 +141,16 @@ class Builder:
         self.link(a, b, {"bandwidth_mbps": UNSHAPED_MBPS})
 
     def bottleneck(self, e: Egress) -> None:
-        """A shaped egress with its own source and sink: the path of its background and of its events."""
+        """A shaped egress with its own source and sink: the path of its background and of its events. Its base RTT is
+        drawn from BG_RTT_MS and sits on the two hosts, half on the data and half on the ACKs: a router egress with
+        netem could not be packet-traced."""
         (a, b), name = e.hop, e.name
         self.egress[name] = e
         self.link(a, b, {"bandwidth_mbps": e.cap})
         full = {"bandwidth_mbps": UNSHAPED_MBPS}
-        self.link(f"tx-{name}", a, dict(full), dict(full))
-        self.link(b, f"rx-{name}", dict(full), dict(full))
+        half = {**full, "delay_ms": round(random.Random(f"bg-rtt-{self.seed}-{name}").uniform(*BG_RTT_MS) / 2, 2)}
+        self.link(f"tx-{name}", a, dict(half), dict(full))
+        self.link(b, f"rx-{name}", dict(full), dict(half))
         self.ends.append(name)
         self.routes[e.route] = {"path": [f"tx-{name}", a, b, f"rx-{name}"]}
 
@@ -173,12 +177,12 @@ def egress_caps(t: Topo) -> dict[tuple[str, str], float]:
     return {h: v for h, v in caps.items() if h[0] in t.routers}
 
 
-def queue(aqm: str, cap: float, pfifo_ms: float) -> dict:
+def queue(aqm: str, cap: float) -> dict:
     """The PIE / CoDel limit grows with the link: AQM_LIMIT_MS of queue, at least the kernel's 1000 packets. The fixed
     1000 packets are 12 ms at 981 Mb/s, so on fast links the queue was full (tail drop) before the AQM could act
     (measured 2026-12-25: full 11 % of the run above 400 Mb/s)."""
     if aqm == "pfifo":
-        return {"aqm": "pfifo", "queue_limit_packets": max(PFIFO_MIN_PKTS, ms_to_pkts(cap, pfifo_ms))}
+        return {"aqm": "pfifo", "queue_limit_packets": max(PFIFO_MIN_PKTS, ms_to_pkts(cap, PFIFO_MS))}
     if aqm in ("codel", "pie"):
         return {"aqm": aqm, "ecn": False, "queue_limit_packets": max(AQM_MIN_PKTS, ms_to_pkts(cap, AQM_LIMIT_MS))}
     if aqm == "fq_codel":
@@ -190,14 +194,14 @@ def queue(aqm: str, cap: float, pfifo_ms: float) -> dict:
     raise ValueError(aqm)
 
 
-def router_queues(t: Topo, aqm_at, base: str, pfifo_ms: float) -> dict:
+def router_queues(t: Topo, aqm_at, base: str) -> dict:
     """Scenario `routers:`: every router egress with its own queue, named by aqm_at(hop). Source, sink and unshaped
     egresses carry none. `base` is the router-level default."""
     unshaped = {e.hop for e in t.egress.values() if not e.shaped}
     caps = sorted(egress_caps(t).items())
-    return {r: {**queue(base, 100.0, pfifo_ms),
+    return {r: {**queue(base, 100.0),
                 "egress": {b: {} if b.startswith(("tx-", "rx-")) or (a, b) in unshaped
-                           else queue(aqm_at((a, b)), cap, pfifo_ms) for (a, b), cap in caps if a == r}}
+                           else queue(aqm_at((a, b)), cap) for (a, b), cap in caps if a == r}}
             for r in t.routers}
 
 
