@@ -90,12 +90,12 @@ Moxygen's original `4b691f3c34f93080626b9a2984fd9e516326b87c` pin then applies.
   wall-clock schedule (`fps`, keyframe every `gop_ms`, I-frame mean =
   `ip_ratio` x P-frame mean, mean-preserving lognormal size noise `size_sigma`,
   deterministic in `seed`). Every client of one rendition and phase gets the
-  same frames. **One QUIC unidirectional stream per frame**, older frames first. Frames wait in a
-  sender queue in front of QUIC and are handed over while QUIC's unsent data
-  is below one cwnd; a frame older than `send_buffer_ms` (default 1 s of
-  media) is dropped with the rest of its GOP and sending resumes at the next
-  keyframe, as a live sender discards media past its deadline. The client
-  counts such gaps as `skipped_frames`. The schedule is
+  same frames. **One QUIC unidirectional stream per frame**, older frames first. Frames go
+  straight to QUIC; there is no queue in front of it. A frame of
+  which no byte has left within `send_buffer_ms` (default 500 ms) is cancelled
+  (stream reset), as a live sender discards media past its deadline. Every frame
+  counts by itself: P-frames after a cancelled frame are still sent. The client
+  counts cancelled frames as `skipped_frames`. The schedule is
   anchored at one stream start (T0, `--start_unix_us`): the orchestrator sets
   T0 `startup.stream_start_s` after the publisher launch, checks that every
   t=0 client connected before it, and makes T0 the scenario's t=0, so events
@@ -164,11 +164,12 @@ Tables are CSV; packet traces are Parquet, or CSV when the image has no pyarrow 
 | `topology.yaml`, `scenario.yaml` | config copies |
 | `events.csv` | ground truth: `epoch` (t=0), every scenario event and live edit with planned `at_s`, applied time (`applied_s` from the epoch, monotonic and unix ns), target, detail, status, error; `end`, `teardown` |
 | `publishers/<pub>/<sub>-frames.csv` | every frame sent: index, keyframe, size, send time, stream |
-| `publishers/<pub>/<sub>-cc.csv` | sender CC samples every `stats_ms`, plus the sender queue (`queue_bytes`, `queue_age_us`), data QUIC has not sent yet (`quic_unsent_bytes`), their sum `backlog_bytes`, and `dropped_frames` |
+| `publishers/<pub>/<sub>-cc.csv` | sender CC samples every `stats_ms`, plus the age of the oldest frame not yet acknowledged (`oldest_frame_age_us`), bytes QUIC has not sent yet (`backlog_bytes`) and `dropped_frames` |
+| `publishers/<pub>/<sub>-applimited.csv` | one row per change: from `mono_us` on, the connection is app-limited (1: nothing left to send) or not (0); the last row holds to the end. The same for every congestion controller; `app_limited` in `-acks.csv` is the controller's own flag, always 0 with CUBIC and Copa |
 | `publishers/<pub>/<sub>-owd.csv` | exact one-way delay of the video's own QUIC packets every 5 ms (FlowBot's step; runs before 2026-11-03: 10 ms) (bins of send time, gap-free grid): `packets_sent`, `packets_timed` (with a receive timestamp; the rest were lost or untimed), `owd_min_us` / `owd_mean_us` / `owd_max_us`. Oracle, not an estimate: the client reports each packet's receive time in its ACKs (QUIC ACK receive timestamps, IETF draft-02, 1 us) relative to its connection start, which it sends in its request; both ends share one CLOCK_MONOTONIC. Includes propagation + transmission + queuing. `--owd=false` on the server turns it off. Clients send a QUIC PING every 50 ms (`--ping_ms`): without an ack-eliciting packet the client never retires old ACK ranges, they fill its ACK packets after enough losses and the timestamps stop (runs before this fix: high-rate clients lose OWD coverage mid-run) |
 | `publishers/<pub>/<sub>-owd-est.csv` | sender-side OWD estimate without an oracle, written by `evaluation/baselines/sbd/owd_estimate.py` from `-acks.csv`: RTT sample minus min RTT (forward + reverse queueing), same 5 ms send-time grid as `-owd.csv`, one sample per ACK. Relative only (zero-mean it per window, as FlowBot does) |
 | `publishers/<pub>/<sub>-acks.csv`, `-sent.csv` | per-ACK congestion-detector inputs (RTT sample, delivery rate, BBR estimate, cwnd, inflight, sender backlog, BBR phase, losses) and AppData bytes written |
-| `publishers/<pub>/<sub>-drops.csv` | every frame the sender queue dropped: index, GOP, size, age, reason (`expired`, or `previous_frame_discarded` with its GOP) |
+| `publishers/<pub>/<sub>-drops.csv` | every frame cancelled because no byte of it had left within `send_buffer_ms`: time, index, keyframe, size, age, stream |
 | `clients/<sub>-frames.csv` | every frame received: send/recv time, OWD, lateness vs playback |
 | `clients/<sub>-playback.csv` | goodput, buffer, stalls, mean OWD every `stats_ms` |
 | `router-metrics/<router>/<iface>*.csv` | qdisc counters and queue occupancy (`queue_metrics`) |

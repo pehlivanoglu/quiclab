@@ -8,9 +8,12 @@ What the emulated scenarios are made of. How to start a run: [README](../README.
 
 - One QUIC connection per client, one stream per frame (older frames first), one fixed bitrate per client. No bitrate adaptation. A sender rule that lowers it is planned ([TODO](../TODO.md), section 1).
 - Neighbour (MAC) addresses are written by hand at start, so there is no ARP during a run. ARP requests share the queue with the traffic; under overload they were dropped and a link went silent for a second.
-- The sender keeps at most `send_buffer_ms` of video. When the oldest queued frame is older, it drops from that frame to the next keyframe. K8 uses 500 ms; the code default is 1000 ms.
+- Frames go straight to QUIC, without a queue of our own. A frame of which no byte has left the sender within `send_buffer_ms` (500 ms) is cancelled in QUIC. A frame that has started is finished, and its lost packets are resent without a time limit.
+- Every frame counts by itself (user, 2026-12-25): the frames after a cancelled one are still sent, although a real decoder could not use them before the next keyframe.
+- A started frame is not cancelled because on a link that stays too slow every frame would be cut halfway: 26 of 571 frames arrived instead of 268 (BBRv2, 2.5 Mb/s of video on 1.2 Mb/s).
+- Before 2026-12-25 a queue in front of QUIC held the frames and the limit covered only the time in that queue; frames reached the client up to 2.5 s late.
 - Reason: a live sender does not send stale video, and an unlimited queue is not live streaming.
-- Consequence: under long overload part of the video's rate fall is dropped GOPs. This shortens the router queue, and harm shows up as dropped GOPs as well as late frames.
+- Consequence: under long overload part of the video's rate fall is cancelled frames. This shortens the router queue, and harm shows up as missing frames as well as late frames.
 - Copa is mvfst's Copa in default mode: no competitive mode, no reaction to loss except persistent congestion, and application-limited sending is not supported. Under Copa, `bbr_bw_bps` is 0 and `phase` is empty in the sender logs.
 
 ## Link sizing
@@ -25,7 +28,7 @@ Publisher feed: 1000 Mb/s and 5 ms each way by default. Source and sink links ar
 
 ## Background traffic
 
-Always on, at every shaped bottleneck, from its own source to its own sink. It crosses that egress and nothing below it.
+Always on, at every shaped bottleneck, from its own source to its own sink. It crosses that egress and nothing below it. The path has a base RTT of 20-50 ms, drawn per bottleneck, so that TCP reacts at a realistic speed. All flows of one bottleneck share it.
 
 | Mode | What it is |
 |---|---|
@@ -56,7 +59,7 @@ UDP background does not react to congestion. Under overload the video is then th
 
 | AQM | Setting |
 |---|---|
-| pfifo | 50 or 100 ms of the link's rate, at least 20 packets |
+| pfifo | 150 ms of the link's rate, at least 20 packets. No other depth (the baseline papers' scenarios keep the papers' queues) |
 | RED | thresholds 15 / 45 ms, limit 150 ms of the link's rate |
 | CoDel, PIE | kernel targets (5 ms, 15 ms); in K8 the limit is 150 ms of the link's rate, at least 1000 packets |
 | fq_codel | kernel defaults, target 5 ms |

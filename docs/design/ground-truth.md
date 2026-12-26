@@ -17,7 +17,7 @@ Version: draft 4, 25 December 2026
 | `client_id`, `frame_id` | Server and client logs | Matching frames |
 | `send_us` | Server log | Time the frame is ready at the server. In the testbed this equals its production time |
 | `recv_us` | Client log | Time the last byte of the frame reaches the client |
-| Discard time and reason | `drops.csv` | Frames the server never sent |
+| Cancel time | `drops.csv` | Frames the server gave up |
 | Client connect and disconnect times | Server log | So that frames for a client that has left are not counted as late |
 
 In the testbed, `send_us` and `recv_us` come from the same machine clock.
@@ -143,8 +143,8 @@ The stream ID shows which frame a packet belongs to. Runs with an invalid router
 
 - **One QUIC stream per frame.** A loss does not hold back later frames, and the stream ID identifies the frame. Older frames are sent first.
 - **The server logs the stream IDs in every packet**, including retransmissions. This is needed only for the GT-Q validation.
-- **The send queue limit is 500 ms** (15 frames at 30 fps). It is the 600 ms target minus the longest one-way path delay (OWD, 100 ms). The code uses time, not a frame count. The limit is the same for all clients.
-- **When a frame is discarded**, the remaining frames up to the next keyframe are discarded too. The reason is logged: `expired` or `previous_frame_discarded`.
+- **A frame waits in the sender for at most 500 ms** (15 frames at 30 fps); then it is cancelled. The limit ends when its first byte has left. It is the 600 ms target minus the longest one-way path delay (OWD, 100 ms). The code uses time, not a frame count. The limit is the same for all clients.
+- **Every frame counts by itself.** When a frame is cancelled, the following ones are still sent. I and P frames are not distinguished.
 - **The first 10 seconds and at least 10% of every run are free of congestion.** Otherwise normal is measured too high.
 - **Raw logs are kept.** `send_us`, `recv_us` and discard records are stored for every frame, so labels can be recomputed with other parameters.
 - **Pilot runs come first.** Do a few runs, check the number of episodes per run, fix the parameters, then do the full set.

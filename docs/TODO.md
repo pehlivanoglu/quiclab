@@ -11,7 +11,7 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 - [ ] Sender rule (user, 2026-12-25; the user adds it): when a connection stops being app-limited, lower the video bitrate. Reason: BBRv2 sometimes cuts its own window, the frames then wait in the sender, and the client is labelled congested although the network is not (section 2). Open points:
   - how much to lower the bitrate, how long to wait first, and when to raise it again
   - the rule also acts in real congestion: the clients then send less, so episodes become shorter or disappear. Compare the labels with and without it on the same scenario
-  - today every client has one fixed bitrate. The sender already logs `app_limited` for every ACK (`<client>-acks.csv`). An earlier rate adaptation (`qvideo/src/Adapt.h`, share of the congestion controller's estimate) is in git at `6ddd358`
+  - today every client has one fixed bitrate. The sender logs when the connection is app-limited, for every controller (`<client>-applimited.csv`). An earlier rate adaptation (`qvideo/src/Adapt.h`, share of the congestion controller's estimate) is in git at `6ddd358`
 - [ ] New scenarios: longest one-way path delay is 100 ms (user, 2026-12-25). 50 of the 137 K8 runs go up to 150 ms (D3, D5): shorten them
 - [ ] New scenarios: review the mild ones and reduce them. What the pilot showed (p1, p2, p3, p6; one event of each kind per run, 40 and 60 Mb/s links, so a first indication only):
 
@@ -32,6 +32,7 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 
 ## 2. Before the first campaign
 
+- [ ] The simulation (`simulation/`) still has the old sender queue in front of QUIC. **Must be done, as the last step of the pipeline check (user, 2026-12-25).** Change it like the testbed (a frame waits at most 500 ms to leave, then it is cancelled), also pfifo 150 ms and the 20-50 ms background RTT, before the next simulation runs (the change makes new build ids)
 - [ ] Congestion truth, BBRv2: short episodes without congestion in the network. The sender cuts its window to about half (probably ProbeRTT), and a keyframe then waits in the sender; no loss, smoothed RTT below 1.2 x minimum. 14 of 43 episodes in the K8 `e-tcp` check run, 18 of 66 in `e-mix`, 9 of 75 in `e-hjoin`, 0 of 20 with CUBIC. The sender rule in section 1 is meant to solve this; check these counts again after it
 - [ ] FlowBot scenario capacity-60Mbps in the testbed: every bottleneck is overloaded from start to end, 25-26 of 37 clients have no normal latency (two runs), so the congestion truth cannot label them. Same problem as Hayes (section 1)
 - [ ] `flowmate.py` refuses a run with more than one server (Hayes)
@@ -45,10 +46,11 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 - [ ] Controlled pairs, same path: Copa with and without jitter; synchronised and shifted keyframes
 - [ ] User decides: Copa limits itself on jitter paths. Keep mvfst's default or try `copaUseRttStanding`?
 - [ ] Run the baselines on the new recordings
+- [ ] User runs the Hayes and FlowBot scenarios again: their sender limit went from 1 s to 500 ms
 
 ## 4. Code
 
-- [ ] `evaluation/baselines/run_reader.py`: a client that leaves and joins again has a second set of files (`<client>_2-*`), which the baselines do not read
+- [ ] No client comes back after leaving (user, 2026-12-25); whoever joins later is a new client. Change K8's hchurn plan and remove the code for second sessions (`<client>_2`)
 - [ ] Comments in the simulator sources (`simulation/ns3/quicsim`, `quicsimq`, `simlab/plan.py`) name removed pages. Correct them with the next rebuild, because the build identity is a hash of the sources
 
 ## 5. Later
