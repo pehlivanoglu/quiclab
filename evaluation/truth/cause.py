@@ -50,11 +50,13 @@ PART_FIELDS = ("run_id", "client_id", "t_start", "t_end", "cause")
 
 
 def frame_cause(sent_ms: np.ndarray, wait_ms: np.ndarray, dropped: np.ndarray, mine: np.ndarray, sizes: np.ndarray,
-                frame_size: int, ready_ms: float, increase_ms: float, cancelled_ms: float | None) -> str:
+                frame_size: int, ready_ms: float, increase_ms: float, cancelled_ms: float | None) -> tuple[str, np.ndarray]:
     """All packets of the client in send order: send time, total wait in routers, dropped by one. mine: positions of the
-    frame's packets, resends too. increase_ms: inf when the frame never arrived; then cancelled_ms or None."""
+    frame's packets, resends too. increase_ms: inf when the frame never arrived; then cancelled_ms or None.
+    Returns the cause and, for a network cause, the positions of the packets that show it."""
+    nothing = np.array([], int)
     if dropped[mine].any():
-        return "drop"
+        return "drop", mine[dropped[mine]]
     through = np.cumsum(sizes[mine])
     full = np.searchsorted(through, frame_size)              # the packet with which all bytes had left once
     if full < len(mine):
@@ -65,18 +67,43 @@ def frame_cause(sent_ms: np.ndarray, wait_ms: np.ndarray, dropped: np.ndarray, m
     arrived = math.isfinite(increase_ms)
     routers = 0.0
     if arrived and len(mine):
-        routers = wait_ms[mine[np.argmax(sent_ms[mine] + wait_ms[mine])]]
+        last = mine[np.argmax(sent_ms[mine] + wait_ms[mine])]
+        routers = wait_ms[last]
         if routers >= increase_ms / 2:
-            return "queue"
+            return "queue", np.array([last])
     if held + routers < (increase_ms / 2 if arrived else BUSY_MS):
-        return "other"
+        return "other", nothing
     # the client's packets on their way during that wait
     near = (sent_ms <= left) & (sent_ms + wait_ms >= ready_ms)
     near[mine] = False
-    busy = dropped[near] | (wait_ms[near] > BUSY_MS)
-    if len(busy) and busy.mean() >= BUSY_SHARE:
-        return "wait"
-    return "cca" if held >= routers else "other"
+    busy = near & (dropped | (wait_ms > BUSY_MS))
+    if near.any() and busy.sum() >= BUSY_SHARE * near.sum():
+        return "wait", np.flatnonzero(busy)
+    return "cca" if held >= routers else "other", nothing
+
+
+def frame_link(kind: str, shown_by: np.ndarray, hops: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]]) -> tuple[str, str]:
+    """The link that made the frame late. hops: (wait ms, dropped) per packet at every link of the path. drop: where its
+    packets were dropped; queue: where its last packet waited longest; wait: where most of the packets were dropped or waited"""
+    def score(hop):
+        wait, dropped = hops[hop][0][shown_by], hops[hop][1][shown_by]
+        return {"drop": dropped.sum(), "queue": 0, "wait": (dropped | (wait > BUSY_MS)).sum()}[kind], wait.sum()
+    return max(hops, key=score)
+
+
+def merge_short(runs: list[list], t_end: float) -> list[list]:
+    """Pieces [start, word] in time order, gap-free up to t_end, until none is shorter than PART_S: the shortest goes to the
+    one before it, the first to the one after it"""
+    while len(runs) > 1:
+        length = np.diff([x[0] for x in runs] + [t_end])
+        i = int(np.argmin(length))
+        if length[i] >= PART_S:
+            break
+        if i == 0:
+            runs[1][0] = runs[0][0]
+        del runs[i]
+        runs = [x for n, x in enumerate(runs) if n == 0 or x[1] != runs[n - 1][1]]
+    return runs
 
 
 def parts_of(kinds: list[str], known: np.ndarray, t_onset: float, t_end: float, after_network: bool) -> list[tuple[float, float, str]]:
@@ -87,15 +114,7 @@ def parts_of(kinds: list[str], known: np.ndarray, t_onset: float, t_end: float, 
         word = "network" if kind in NETWORK else kind
         if not runs or runs[-1][1] != word:
             runs.append([float(t) if runs else t_onset, word])
-    while len(runs) > 1:                     # the shortest part goes to the one before it, the first to the one after it
-        length = np.diff([x[0] for x in runs] + [t_end])
-        i = int(np.argmin(length))
-        if length[i] >= PART_S:
-            break
-        if i == 0:
-            runs[1][0] = runs[0][0]
-        del runs[i]
-        runs = [x for n, x in enumerate(runs) if n == 0 or x[1] != runs[n - 1][1]]
+    runs = merge_short(runs, t_end)
     first = next((float(t) for kind, t in zip(kinds, known) if kind in NETWORK), math.inf)
     ends = [x[0] for x in runs[1:]] + [t_end]
     # a network cause in the first 200 ms of a part, too short for a part of its own, still came first
@@ -104,7 +123,7 @@ def parts_of(kinds: list[str], known: np.ndarray, t_onset: float, t_end: float, 
 
 
 def _routers(run: Path, topo, scen, zero_mono_ns: int, flows: dict[str, list[tuple[str, str]]]):
-    """({client: (wait ms, dropped) per packet of its sender log}, {client: why it cannot be checked})"""
+    """({client: {hop: (wait ms, dropped) per packet of its sender log}}, {client: why it cannot be checked})"""
     with (run / rt.TRACE_DIR / "interfaces.csv").open() as f:
         hop_of = {r["iface"]: tuple(r["hop"].split("->")) for r in C.csv.DictReader(f)}
     ips = node_loopback_ips(topo)
@@ -113,8 +132,9 @@ def _routers(run: Path, topo, scen, zero_mono_ns: int, flows: dict[str, list[tup
     out, unusable = {}, {}
     for s, hops in flows.items():
         n = len(rt.read_sender_packets(run / "publishers" / ends[s][0] / f"{s}-pkts.csv"))
-        out[s] = np.zeros(n), np.zeros(n, bool)
+        out[s] = {}
         for hop in hops:
+            out[s][hop] = np.zeros(n), np.zeros(n, bool)
             limited = any(math.isfinite(rate) for _, rate in rt.capacity_timeline(scen, hop))
             if limited and hop not in hop_of.values():
                 unusable[s] = f"no packet records of {hop[0]} -> {hop[1]}"
@@ -132,13 +152,18 @@ def _routers(run: Path, topo, scen, zero_mono_ns: int, flows: dict[str, list[tup
             enq, deq = rows["t_enq_ns"].to_numpy(np.int64), rows["t_deq_ns"].to_numpy(np.int64)
             wait = (deq - enq) / 1e6 - rt.step_at(delays, (enq - zero_mono_ns) / 1e9)      # without the delay added there
             wait, drop = np.where((enq >= 0) & (deq >= 0), np.maximum(wait, 0), 0), (rows["kind"] == "drop").to_numpy()
-            out[s][0][idx] += wait
-            out[s][1][idx] |= drop
+            out[s][hop_of[iface]][0][idx] += wait
+            out[s][hop_of[iface]][1][idx] |= drop
     return out, unusable
 
 
 def compute(run: Path, p: G.Params = G.Params()) -> tuple[list[dict], list[dict]]:
     """(episodes, parts)"""
+    return with_links(run, p)[:2]
+
+
+def with_links(run: Path, p: G.Params = G.Params()) -> tuple[list[dict], list[dict], dict]:
+    """(episodes, parts, {client: [(decision time, link) of every late frame with a network cause]}): for the groups"""
     run = Path(run)
     topo = load_topology(run / "topology.yaml")
     scen = load_scenario(run / "scenario.yaml", topo)
@@ -150,7 +175,7 @@ def compute(run: Path, p: G.Params = G.Params()) -> tuple[list[dict], list[dict]
     bad = "" if health.get("gt_q_invalid") == "0" else "invalid router records"
     if not bad:
         routers, unusable = _routers(run, topo, scen, zero_mono, flows)
-    rows, parts = [], []
+    rows, parts, links = [], [], {}
     for s, session in G.load(run, p).items():
         normal = G.normal_of(session, p)
         if normal is None:
@@ -174,7 +199,8 @@ def compute(run: Path, p: G.Params = G.Params()) -> tuple[list[dict], list[dict]
         for i, streams in enumerate(pkts.streams.fillna("")):
             for x in filter(None, streams.split(";")):
                 of.setdefault(int(x), []).append(i)
-        wait, dropped = routers[s]
+        wait = np.sum([w for w, _ in routers[s].values()], axis=0)
+        dropped = np.any([d for _, d in routers[s].values()], axis=0)
         known = np.maximum.accumulate(np.minimum(session.recv, session.send + normal + p.late_ms / 1000))
         network_end = -math.inf
         for e, t in zip(episodes, times):
@@ -183,8 +209,11 @@ def compute(run: Path, p: G.Params = G.Params()) -> tuple[list[dict], list[dict]
                 k = int(session.index[i])
                 f = (frames if k in frames.index else drops).loc[k]
                 cancelled = drops.t_us[k] / 1e3 - zero_unix if k in drops.index else None
-                kinds.append(frame_cause(sent, wait, dropped, np.array(of.get(int(f.stream), []), int), sizes, int(f["size"]), session.send[i] * 1e3,
-                              (session.recv[i] - session.send[i] - normal) * 1e3, cancelled))
+                kind, shown_by = frame_cause(sent, wait, dropped, np.array(of.get(int(f.stream), []), int), sizes, int(f["size"]), session.send[i] * 1e3,
+                              (session.recv[i] - session.send[i] - normal) * 1e3, cancelled)
+                kinds.append(kind)
+                if kind in NETWORK:
+                    links.setdefault(s, []).append((round(float(known[i]), 6), "->".join(frame_link(kind, shown_by, routers[s]))))
             n = {x: kinds.count(x) for x in KINDS}
             cut = parts_of(kinds, known[e["late"]], e["t_onset"], e["t_end"], e["t_onset"] - network_end < JOIN_S)
             start = "network" if cut[0][2] == "recovering" and e["t_onset"] - network_end >= JOIN_S else cut[0][2]
@@ -192,7 +221,7 @@ def compute(run: Path, p: G.Params = G.Params()) -> tuple[list[dict], list[dict]
             seconds = {f"{x.replace(' ', '_')}_s": round(sum(b - a for a, b, word in cut if word == x), 3) for x in PARTS}
             rows.append(base | t | n | {"network_share": round(sum(n[x] for x in NETWORK) / len(kinds), 3), "start": start} | seconds)
             parts += [base | {"t_start": round(a, 6), "t_end": round(b, 6), "cause": word} for a, b, word in cut]
-    return rows, parts
+    return rows, parts, links
 
 
 def main() -> None:

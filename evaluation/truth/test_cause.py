@@ -19,7 +19,7 @@ def why(sent, wait, mine, increase, dropped=(), size=2000, ready=0.0, cancelled=
     drop = np.zeros(len(sent), bool)
     drop[list(dropped)] = True
     return K.frame_cause(np.array(sent, float), np.array(wait, float), drop, np.array(mine, int), np.full(len(sent), 1000),
-                         size, ready, increase, cancelled)
+                         size, ready, increase, cancelled)[0]
 
 
 @pytest.mark.parametrize("expected,case", [
@@ -38,6 +38,21 @@ def why(sent, wait, mine, increase, dropped=(), size=2000, ready=0.0, cancelled=
 ])
 def test_frame(expected, case):
     assert why(**case) == expected
+
+
+def test_the_link_that_made_a_frame_late():
+    core, leaf = ("r0", "r1"), ("r1", "ra")
+
+    def link(kind, shown_by, core_wait, leaf_wait, core_drop=(), leaf_drop=()):
+        hops = {}
+        for hop, wait, drops in ((core, core_wait, core_drop), (leaf, leaf_wait, leaf_drop)):
+            hops[hop] = np.array(wait, float), np.isin(range(len(wait)), drops)
+        return K.frame_link(kind, np.array(shown_by), hops)
+    assert link("queue", [1], [90, 10], [0, 80]) == leaf                        # the last packet counts, not the first
+    assert link("drop", [0], [90, 0], [0, 0], leaf_drop=[0]) == leaf            # waited in the core, dropped at the leaf
+    assert link("wait", [0, 1, 2], [90, 0, 0], [6, 6, 6]) == leaf               # most packets
+    assert link("wait", [0, 1], [6, 6], [40, 40]) == leaf                       # as many packets: the longer wait
+    assert link("wait", [0, 1], [40, 40], [0, 0], leaf_drop=[1]) == core
 
 
 def test_labels_give_the_late_frames_of_an_episode():
