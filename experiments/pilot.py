@@ -1,8 +1,6 @@
-#!/usr/bin/env python3
 """Pilot of the congestion ground truth (docs/design/ground-truth.md): nine short runs, about 20 minutes. The user starts it.
 
-    .venv/bin/python experiments/pilot.py --plan-only          # write and check the plans in a temporary folder, run nothing
-    .venv/bin/python experiments/pilot.py --run [CAMPAIGN]     # default .runs/<date>_gt-pilot; the same folder resumes
+    .venv/bin/python experiments/run.py start pilot
 
 One small tree, the same events in every run; what differs is the CCA, the queue, the path delay, jitter and loss:
 
@@ -17,24 +15,9 @@ Queues and added delay sit on different links: the router trace covers only rate
 """
 from __future__ import annotations
 
-import argparse
-import json
-import shutil
-import sys
-import tempfile
-import time
 from dataclasses import dataclass
-from pathlib import Path
 
-import yaml
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from quiclab import recording  # noqa: E402
-from quiclab.campaign import record, run_once  # noqa: E402
-from quiclab.config.scenario import load_scenario  # noqa: E402
-from quiclab.config.schema import load_topology  # noqa: E402
-from quiclab.runtime import run_finished  # noqa: E402
+from quiclab.campaign import Plan
 
 RATE = {"a1": 6000, "a2": 2500, "a3": 4000, "a4": 8000, "b1": 2500, "b2": 6000, "ctrl": 4000}      # kb/s
 LATER = "b3"                                 # churn runs only: b1 leaves, and this new client with b1's rate and path joins
@@ -91,7 +74,7 @@ def cross(clients, capacity: float, load: float) -> float:
     return round((load * capacity - sum(RATE[c] for c in clients) / 1000 * VIDEO_WIRE) / UDP_WIRE, 3)
 
 
-def plan(run: Run) -> tuple[dict, dict, list[dict]]:
+def plan(run: Run, seed: int) -> tuple[dict, dict, list[dict]]:
     """(topology, scenario, events with the clients expected to be congested)"""
     delay = LONG if run.delay == "long" else DELAY
     rate = RATE | ({LATER: RATE["b1"]} if run.churn else {})
@@ -132,7 +115,7 @@ def plan(run: Run) -> tuple[dict, dict, list[dict]]:
     def burst(at: float, eid: str, route: str, clients, capacity: float, load: float, seconds: float) -> dict:
         rate = cross(clients, capacity, load)
         return {"at_s": at, "type": "bursts", "id": eid, "route": route, "process": "poisson", "flow_weights": [1.0] * 10,
-                "seed": 1, "bursts": [{"start_s": 0, "duration_s": seconds, "rate_mbps": rate}]}
+                "seed": seed, "bursts": [{"start_s": 0, "duration_s": seconds, "rate_mbps": rate}]}
 
     both = (*A, *B)
     events = [burst(12, "mild", "leaf-a", A, LEAF_A, 0.9, 5),
@@ -156,62 +139,9 @@ def plan(run: Run) -> tuple[dict, dict, list[dict]]:
     return topology, scenario, expect
 
 
-def write_plans(folder: Path) -> dict[str, tuple[Path, Path]]:
-    folder.mkdir(parents=True, exist_ok=True)
-    out = {}
+def plans(seed: int) -> list[Plan]:
+    out = []
     for run in RUNS:
-        topology, scenario, expect = plan(run)
-        t, s = folder / f"{run.name}-topology.yaml", folder / f"{run.name}.yaml"
-        t.write_text(yaml.safe_dump(topology, sort_keys=False))
-        s.write_text(yaml.safe_dump(scenario, sort_keys=False))
-        (folder / f"{run.name}-plan.json").write_text(json.dumps({"run": vars(run), "events": expect}, indent=1) + "\n")
-        load_scenario(s, load_topology(t))
-        out[run.name] = (t, s)
-        print(f"  {run.name:28s} {run.cc:6s} {run.aqm:6s} delay {run.delay:5s} jitter {run.jitter_ms:g} ms  loss {run.loss_pct:g} %"
-              + ("  TCP, leave / join, video pause" if run.churn else ""))
+        topology, scenario, expect = plan(run, seed)
+        out.append(Plan(run.name, topology, scenario, expect, vars(run)))
     return out
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    how = ap.add_mutually_exclusive_group(required=True)
-    how.add_argument("--plan-only", action="store_true")
-    how.add_argument("--run", action="store_true")
-    ap.add_argument("campaign", nargs="?", type=Path)
-    a = ap.parse_args()
-    if a.plan_only:
-        with tempfile.TemporaryDirectory() as tmp:
-            write_plans(a.campaign or Path(tmp))
-        print(f"{len(RUNS)} plans are valid")
-        return 0
-    campaign = (a.campaign or ROOT / ".runs" / time.strftime("%Y-%m-%d_%H%M_gt-pilot")).resolve()
-    print(f"campaign {campaign}")
-    plans, bad = write_plans(campaign / "_gen"), []
-    for i, (name, (topology, scenario)) in enumerate(plans.items(), 1):
-        run_dir = campaign / name
-        if run_finished(run_dir):
-            why = recording.fault(run_dir)
-            if why:
-                bad.append(name)
-            print(f"== {name}: finished before, kept; {why or 'recording ok'}")
-            continue
-        if shutil.disk_usage(ROOT).free < 20e9:
-            print("STOP: less than 20 GB free")
-            return 1
-        print(f"== {i}/{len(plans)} {name}", flush=True)
-        t0 = time.monotonic()
-        events = json.loads((campaign / "_gen" / f"{name}-plan.json").read_text())["events"]
-        why = record(lambda: run_once(campaign, name, topology, scenario), run_dir,
-                     [(e["start_s"], e["end_s"], e["expect"]) for e in events])[-1]
-        if why:
-            bad.append(name)
-        print(f"== {name}: {why or 'recording ok'} ({time.monotonic() - t0:.0f} s)", flush=True)
-        if why and i == 1:
-            print("STOP: the first run has no sound recording")
-            return 1
-    print(f"PILOT DONE: {len(plans) - len(bad)}/{len(plans)} ok" + (f", check {', '.join(bad)}" if bad else ""), flush=True)
-    return 1 if bad else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

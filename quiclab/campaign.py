@@ -1,18 +1,57 @@
-"""Start runs and keep only sound recordings. The one way for every experiment: pilot, K8, Hayes, FlowBot."""
+"""Start runs and keep only sound recordings. The one way for every experiment; experiments/run.py is its command line.
+
+A campaign folder holds
+  <run>/          one sound recording each
+  _gen/           the plan of every run: <run>-topology.yaml, <run>.yaml (scenario), <run>-plan.json
+  status.json     what the campaign is doing (written after every step)
+  campaign.log    what happened, with times
+  STOP            put there by `run.py stop`: no new run starts
+Bad recordings are in <campaign>-failed_runs.
+"""
 from __future__ import annotations
 
+import fcntl
 import itertools
+import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import recording
-from .runtime import remove_partial_run
+import yaml
+
+from . import ram_files, recording, router_trace
+from .config.scenario import load_scenario
+from .config.schema import load_topology
+from .runtime import code_version, remove_partial_run, run_finished, validate_run_id
 
 ROOT = Path(__file__).resolve().parents[1]
 ATTEMPTS = 2           # a faulty recording is made once more
+BAD_IN_A_ROW = 3       # then something is wrong with the host
+DISK_WARN_GB, DISK_STOP_GB = 50, 20
+MEMORY_WAIT_S = 1800
+EXTRA_S = 35           # a run takes this much longer than its scenario: container, set-up, checks [pilots]
+LOCK = ROOT / ".runs" / ".campaign-lock"      # one campaign at a time on this host
+
+
+class CampaignError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Plan:
+    """One run. expect: the planned events ({event, what, start_s, end_s, expect: clients that should be congested}).
+    files: {name: text} put beside the recording, for example who shares which link"""
+    name: str
+    topology: dict
+    scenario: dict
+    expect: list[dict] = field(default_factory=list)
+    info: dict = field(default_factory=dict)
+    files: dict[str, str] = field(default_factory=dict)
 
 
 def run_once(runs_dir: Path, name: str, topology: Path, scenario: Path) -> bool:
@@ -23,7 +62,7 @@ def run_once(runs_dir: Path, name: str, topology: Path, scenario: Path) -> bool:
     return status.returncode == 0
 
 
-def record(attempt: Callable[[], bool], run_dir: Path, expect=()) -> list[str]:
+def record(attempt: Callable[[], bool], run_dir: Path, expect=(), say: Callable[[str], None] = lambda x: print(x, flush=True)) -> list[str]:
     """Call `attempt` until the recording in run_dir is sound, ATTEMPTS times at most; return the fault of each attempt
     ("" = sound). A faulty recording moves to <campaign>-failed_runs, so the campaign folder holds sound ones only and a
     later resume records the run again. Nothing is deleted. Warnings are printed and change nothing.
@@ -36,11 +75,163 @@ def record(attempt: Callable[[], bool], run_dir: Path, expect=()) -> list[str]:
         faults.append(recording.fault(run_dir))
         if not faults[-1]:
             for w in recording.warnings(run_dir, expect):
-                print(f"   look at: {w}", flush=True)
+                say(f"   look at: {w}")
             break
         bad = run_dir.parent.with_name(f"{run_dir.parent.name}-failed_runs")
         bad.mkdir(exist_ok=True)
         dst = next(d for i in itertools.count(1) if not (d := bad / f"{run_dir.name}__bad{i}").exists())
         run_dir.rename(dst)
-        print(f"!! {run_dir.name}: BAD RECORDING: {faults[-1]} -> {dst}", flush=True)
+        say(f"!! {run_dir.name}: BAD RECORDING: {faults[-1]} -> {dst}")
     return faults
+
+
+def write_plan(folder: Path, plan: Plan) -> tuple[Path, Path]:
+    """Write and check a plan; return its topology and scenario file. A plan that is already there must be the same one."""
+    validate_run_id(plan.name)
+    folder.mkdir(parents=True, exist_ok=True)
+    topology, scenario = folder / f"{plan.name}-topology.yaml", folder / f"{plan.name}.yaml"
+    for path, text in ((topology, yaml.safe_dump(plan.topology, sort_keys=False)), (scenario, yaml.safe_dump(plan.scenario, sort_keys=False)),
+                       (folder / f"{plan.name}-plan.json", json.dumps({"run": plan.info, "events": plan.expect}, indent=1) + "\n")):
+        if path.exists() and path.read_text() != text:
+            raise CampaignError(f"{path} is another plan than the one to run now. Its recordings would not be comparable: use a new campaign folder.")
+        path.write_text(text)
+    load_scenario(scenario, load_topology(topology))
+    return topology, scenario
+
+
+def read_status(campaign: Path) -> dict:
+    try:
+        return json.loads((Path(campaign) / "status.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def running(lock: Path | None = None) -> str:
+    """The campaign that is running on this host, "" if none. The lock dies with its process."""
+    try:
+        with (lock or LOCK).open("r+") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return fh.read().strip() or "unknown"
+    except FileNotFoundError:
+        pass
+    return ""
+
+
+class Campaign:
+    """Runs plans one after another in `folder`. Finished runs are kept, so the same command goes on after a stop."""
+
+    def __init__(self, folder: Path, plans: list[Plan], suite: str = ""):
+        self.folder, self.plans = Path(folder), plans
+        names = [p.name for p in plans]
+        if twice := sorted({n for n in names if names.count(n) > 1}):
+            raise CampaignError(f"run names used twice: {', '.join(twice)}")
+        self.status = {"suite": suite, "state": "starting", "pid": os.getpid(), "total": len(plans), "done": 0, "failed": {}, "current": "",
+                       "started": time.strftime("%Y-%m-%d %H:%M:%S"), "code": code_version()["commit"]}
+
+    def say(self, text: str) -> None:
+        print(text, flush=True)
+        with (self.folder / "campaign.log").open("a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {text}\n")
+
+    def note(self, **changes) -> None:
+        self.status |= changes | {"updated": time.strftime("%Y-%m-%d %H:%M:%S")}
+        tmp = self.folder / "status.json.tmp"
+        tmp.write_text(json.dumps(self.status, indent=1) + "\n")
+        tmp.replace(self.folder / "status.json")
+
+    def stop(self, why: str, code: int) -> int:
+        self.say(f"STOP: {why}")
+        self.note(state="stopped", why=why, current="", eta_s=None)
+        return code
+
+    def _enough_memory(self) -> bool:
+        end = time.monotonic() + MEMORY_WAIT_S
+        while (free := ram_files.available_gb()) < ram_files.MIN_AVAILABLE_GB:
+            if time.monotonic() >= end:
+                return False
+            self.say(f"waiting: {free:.1f} GB memory available, a run needs {ram_files.MIN_AVAILABLE_GB} GB")
+            time.sleep(60)
+        return True
+
+    def run(self, max_runs: int | None = None) -> int:
+        """0: all sound; 1: some without a sound recording; 3: stopped by the user or max_runs; 4: disk; 5: memory;
+        6: too many bad ones in a row"""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        LOCK.parent.mkdir(exist_ok=True)
+        with LOCK.open("a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock.seek(0)
+                raise CampaignError(f"another campaign is running: {lock.read().strip()}") from None
+            lock.truncate(0)
+            lock.write(str(self.folder.resolve()))
+            lock.flush()
+            try:
+                return self._run(max_runs)
+            except KeyboardInterrupt:
+                return self.stop("interrupted; the unfinished run is made again on resume", 3)
+            except BaseException as e:
+                self.note(state="crashed", why=repr(e), current="")
+                raise
+
+    def _run(self, max_runs: int | None) -> int:
+        (self.folder / "STOP").unlink(missing_ok=True)
+        files = {p.name: write_plan(self.folder / "_gen", p) for p in self.plans}         # a bad plan stops everything before the first run
+        done = {p.name for p in self.plans if run_finished(self.folder / p.name)}
+        todo = [p for p in self.plans if p.name not in done]
+        self.say(f"{len(self.plans)} runs, {len(done)} already there, {len(todo)} to do, about {duration_text(planned_s(todo))}: {self.folder}")
+        self.note(state="running", done=len(done))
+        failed: dict[str, str] = {}
+        in_a_row = started = 0
+        for i, plan in enumerate(todo):
+            if (self.folder / "STOP").exists():
+                return self.stop("asked to stop; the same start command goes on", 3)
+            if max_runs is not None and started >= max_runs:
+                return self.stop(f"{max_runs} runs made as asked; the same start command goes on", 3)
+            free = shutil.disk_usage(self.folder).free / 1e9
+            if free < DISK_STOP_GB:
+                return self.stop(f"{free:.0f} GB disk space free, less than {DISK_STOP_GB} GB. Nothing was deleted", 4)
+            if free < DISK_WARN_GB:
+                self.say(f"WARNING: {free:.0f} GB disk space free")
+            if not self._enough_memory():
+                return self.stop("not enough memory. Stop other work", 5)
+            started += 1
+            self.say(f"== {len(done) + i + 1}/{len(self.plans)} {plan.name}")
+            self.note(current=plan.name, current_since=time.time(), current_s=planned_s([plan]), eta_s=planned_s(todo[i:]))
+            t0 = time.monotonic()
+            faults = record(lambda: self._attempt(plan, *files[plan.name]), self.folder / plan.name,
+                            [(e["start_s"], e["end_s"], e["expect"]) for e in plan.expect], self.say)
+            for f in faults:
+                in_a_row = in_a_row + 1 if f else 0
+            if faults[-1]:
+                failed[plan.name] = faults[-1]
+            else:                                    # traces arrive as CSV: the container has no pyarrow
+                for error in router_trace.compact_traces(self.folder / plan.name)["errors"]:
+                    self.say(f"   trace kept as CSV: {error}")
+            self.say(f"   {faults[-1] or 'sound'} ({time.monotonic() - t0:.0f} s)")
+            self.note(done=len(done) + i + 1 - len(failed), failed=failed, current="")
+            if in_a_row >= BAD_IN_A_ROW:
+                return self.stop(f"{in_a_row} bad recordings in a row, the last: {faults[-1]}. Find the cause on this host first", 6)
+        self.say(f"FINISHED: {len(self.plans) - len(failed)} of {len(self.plans)} runs are sound"
+                 + (f"; not: {', '.join(failed)}. The same start command tries them again" if failed else ""))
+        self.note(state="finished", why="", eta_s=None)
+        return 1 if failed else 0
+
+    def _attempt(self, plan: Plan, topology: Path, scenario: Path) -> bool:
+        ok = run_once(self.folder, plan.name, topology, scenario)
+        if ok:
+            for name, text in plan.files.items():
+                (self.folder / plan.name / name).write_text(text)
+        return ok
+
+
+def planned_s(plans: list[Plan]) -> float:
+    return sum(float(p.scenario["duration_s"]) + EXTRA_S for p in plans)
+
+
+def duration_text(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60:02d} min"

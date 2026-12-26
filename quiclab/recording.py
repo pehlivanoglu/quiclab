@@ -260,8 +260,9 @@ def warnings(run_dir: Path, expect=()) -> list[str]:
         there, back = scenario.initial_link(link.from_, link.to)
         delay[link.from_, link.to], delay[link.to, link.from_] = there.delay_ms or 0, back.delay_ms or 0
     out = []
-    code = json.loads((run / "code.json").read_text())
-    if code["changed"]:
+    if not (run / "code.json").exists():
+        out.append("older recording: network settings and code version were not written down")
+    elif (code := json.loads((run / "code.json").read_text()))["changed"]:
         out.append(f"made with {len(code['changed'])} uncommitted file(s)")
     with (run / "truth" / "congestion-clients.csv").open() as f:
         for r in csv.DictReader(f):

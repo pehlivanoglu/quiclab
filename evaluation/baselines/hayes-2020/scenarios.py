@@ -1,9 +1,8 @@
 """Hayes et al. 2020, Section VI-A (TEACUP testbed), on QuicLab's Mininet runner.
 
-    .venv/bin/python evaluation/baselines/hayes-2020/scenarios.py list
-    .venv/bin/python evaluation/baselines/hayes-2020/scenarios.py validate [CASE] [--seed N]
-    .venv/bin/python evaluation/baselines/hayes-2020/scenarios.py run CASE [--seed N]      # the user starts runs
-    .venv/bin/python evaluation/baselines/hayes-2020/scenarios.py smoke CASE [--seed N]    # 40 s wiring check
+    .venv/bin/python experiments/run.py plan hayes-2020
+    .venv/bin/python experiments/run.py start hayes-2020-smoke --only TEACUP-1bdp-reverse     # 40 s wiring check
+    .venv/bin/python experiments/run.py start hayes-2020 [--only CASE] [--repeat N]           # the user starts runs
 
 Fig. 1 as published: two test sources, each with its own 10 Mb/s access link (A, B), a common 25 Mb/s
 link C to one sink, 50 ms one-way base delay (100 ms base RTT), symmetric links. Each source is its own
@@ -18,19 +17,16 @@ on average. Queues: pfifo, 0.5 / 1 / 2 BDP at A, B and C (both directions).
 A case and its `-reverse` twin are paired: same seed, same forward schedule, same capacities; only the
 reverse background differs.
 """
-import argparse
 from pathlib import Path
 import random
-import subprocess
 import sys
-import uuid
 
 import yaml
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parents[2]
 sys.path.insert(0, str(ROOT))
-from quiclab.campaign import record, run_once  # noqa: E402
+from quiclab.campaign import Plan  # noqa: E402
 
 PREFIX = "Hayes-2020-"
 DURATION_S = 400            # Fig. 2 shows t = 50 .. 400 s
@@ -138,50 +134,11 @@ def teacup(factor: float, reverse: bool, seed: int, duration: float) -> tuple[di
     return topo, scen, members
 
 
-def write(name: str, seed: int, smoke: bool) -> Path:
-    factor, reverse = CASES[name]
-    topo, scen, members = teacup(factor, reverse, seed, 40.0 if smoke else DURATION_S)
-    folder = BASE / "configs" / (PREFIX + name + ("-smoke" if smoke else "")) / str(seed)
-    folder.mkdir(parents=True, exist_ok=True)
-    for key, data in (("topology", topo), ("scenario", scen), ("membership", members)):
-        (folder / f"{key}.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
-    return folder
-
-
-def main() -> None:
-    names = [PREFIX + c for c in CASES]
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("action", choices=["list", "validate", "run", "smoke"])
-    p.add_argument("name", nargs="?", choices=names)
-    p.add_argument("--seed", type=int, default=1)
-    a = p.parse_args()
-    if a.action == "list":
-        print("\n".join(names))
-        return
-    if a.action in ("run", "smoke") and not a.name:
-        p.error("run / smoke need a case")
-    for name in [a.name] if a.name else names:
-        folder = write(name[len(PREFIX):], a.seed, a.action == "smoke")
-        topology, scenario = folder / "topology.yaml", folder / "scenario.yaml"
-        if a.action == "validate":
-            subprocess.run([sys.executable, "-m", "quiclab", "validate", "-c", str(topology), "-s", str(scenario)],
-                           cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-            print("valid", folder.relative_to(BASE))
-            continue
-        run_id = f"{folder.parent.name}-s{a.seed}-{uuid.uuid4().hex[:8]}"
-        run_dir = ROOT / ".runs" / "hayes-2020" / run_id
-
-        def attempt() -> bool:
-            done = run_once(run_dir.parent, run_id, topology, scenario)
-            if run_dir.is_dir():
-                (run_dir / "membership.yaml").write_text((folder / "membership.yaml").read_text())
-            return done
-
-        fault = record(attempt, run_dir)[-1]
-        if fault:
-            sys.exit(f"{run_id}: {fault}")
-        print(run_dir)
-
-
-if __name__ == "__main__":
-    main()
+def plans(seed: int, smoke: bool = False) -> list[Plan]:
+    """The six cases; smoke: 40 s each, a wiring check"""
+    out = []
+    for case, (factor, reverse) in CASES.items():
+        topo, scen, members = teacup(factor, reverse, seed, 40.0 if smoke else DURATION_S)
+        out.append(Plan(PREFIX + case + ("-smoke" if smoke else ""), topo, scen, info={"case": case, "seed": seed},
+                        files={"membership.yaml": yaml.safe_dump(members, sort_keys=False)}))
+    return out

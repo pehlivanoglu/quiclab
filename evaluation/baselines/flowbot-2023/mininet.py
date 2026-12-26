@@ -1,11 +1,8 @@
-"""Run a paper-derived plan with QuicLab's QUIC video clients on Mininet."""
+"""FlowBot's scenarios with QuicLab's QUIC video clients on Mininet: `experiments/run.py start flowbot-2023`."""
 
-import argparse
 import random
-import csv
 from collections import deque
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 
@@ -16,7 +13,7 @@ from scenarios import catalog, generate
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parents[2]
 sys.path.insert(0, str(ROOT))
-from quiclab.campaign import record, run_once
+from quiclab.campaign import Plan
 from quiclab.exceptions import OrchestratorError
 from quiclab.config.schema import load_topology
 from quiclab.config.scenario import load_scenario
@@ -157,63 +154,18 @@ def export(plan, folder, cca, sim=False):
         addressed_links(top)
 
 
-def main():
-    cases = catalog()
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("validate", "run"))
-    parser.add_argument("case", nargs="?", choices=cases)
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--cca", choices=("cubic", "newreno", "bbr"), default="cubic")
-    args = parser.parse_args()
-    if args.seed < 1:
-        parser.error("seed must be positive")
-    if args.action == "run" and not args.case:
-        parser.error("select one scenario to run")
-    if args.action == "validate" and not args.case:
-        records = []
-        for name, case in cases.items():
-            folder = BASE / "configs" / "mininet" / name / f"s{args.seed}-{args.cca}"
-            folder.mkdir(parents=True, exist_ok=True)
+def plans(seed: int, cca: str = "cubic") -> list[Plan]:
+    """Every scenario that fits the testbed's address space"""
+    out = []
+    for name, case in catalog().items():
+        plan = generate(case, seed)
+        with tempfile.TemporaryDirectory() as tmp:
             try:
-                export(generate(case, args.seed), folder, args.cca)
-                status = "ready"
+                export(plan, Path(tmp), cca)
             except OrchestratorError as error:
-                status = str(error)
-            records.append((name, status))
-        report = BASE / "configs" / "mininet" / f"validation-s{args.seed}-{args.cca}.csv"
-        report.parent.mkdir(exist_ok=True)
-        with report.open("w", newline="") as out:
-            writer = csv.writer(out)
-            writer.writerow(("scenario", "addressing_and_schema_validation"))
-            writer.writerows(records)
-        print(report)
-        return
-    plan = generate(cases[args.case], args.seed)
-    base = BASE / "configs" / "mininet"
-    base.mkdir(parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix=args.case + "-", dir=base))
-    export(plan, folder, args.cca)
-    with (folder / "membership.csv").open("w") as out:
-        out.write("subscriber,left,right\n")
-        for port, left, right, *rest in plan.members:
-            out.write(f"s{port},{left},{right}\n")
-    if args.action == "run":
-        runs = ROOT / ".runs" / "flowbot-2023"
-        run_id = folder.name + "-mininet"
-
-        def attempt():
-            done = run_once(runs, run_id, folder / "topology.yaml", folder / "scenario.yaml")
-            if (runs / run_id).is_dir():
-                shutil.copyfile(folder / "membership.csv", runs / run_id / "membership.csv")
-            return done
-
-        fault = record(attempt, runs / run_id)[-1]
-        if fault:
-            sys.exit(f"{run_id}: {fault}")
-        print(runs / run_id)
-    else:
-        print(folder)
-
-
-if __name__ == "__main__":
-    main()
+                print(f"left out: {name}: {error}")
+                continue
+            topology, scenario = (yaml.safe_load((Path(tmp) / f"{x}.yaml").read_text()) for x in ("topology", "scenario"))
+        members = "subscriber,left,right\n" + "".join(f"s{port},{left},{right}\n" for port, left, right, *_ in plan.members)
+        out.append(Plan(name, topology, scenario, info={"case": name, "cca": cca, "seed": seed}, files={"membership.csv": members}))
+    return out
