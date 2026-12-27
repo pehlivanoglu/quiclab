@@ -137,9 +137,11 @@ The same file set gives the cause over time, because one congestion can have sev
 | Part | Meaning |
 |---|---|
 | **network** | Queueing, drops, or waiting because of them |
-| **recovering** | The network is free again, the sender still slow: real congestion came directly before |
+| **recovering** | The network is free again, the sender still slow: a network part, a drop or a long queue came directly before |
 | **slow sender** | The network is free and was not congested before: the CCA reacts to random loss or slows down for its own measurement (ProbeRTT) |
 | **other** | Injected loss or jitter delayed the frame on the path |
+
+**What started an episode** is the cause of its first part. It is also the network when a frame of the first 200 ms had a drop, or waited in routers for at least half of its increase. *Waiting at the server* alone is not enough there (user, 27 December 2026): a link counts as congested for it from 5 ms, and the keyframes of all clients make such a queue every second. In seven runs this changed 5 of about 1000 planned congestions, but 182 unplanned ones of SIM2 and 33 of N2 from network to slow sender. Packets had waited 20-40 ms at the start of most of them, and about 125 ms where the network stayed the cause.
 
 Whether the last three count as congestion is still open; it depends on their share in the real runs.
 

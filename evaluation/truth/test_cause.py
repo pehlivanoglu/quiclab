@@ -100,5 +100,7 @@ def test_a_part_shorter_than_200_ms_joins_its_neighbour():
     assert parts(["wait"] * 5 + ["cca"] + ["wait"] * 5) == [(10, 11.1, "network")]
     assert parts(["cca"] + ["wait"] * 5) == [(10, 10.6, "network")]
     assert parts(["drop"] + ["cca"] * 9) == [(10, 11, "recovering")]             # one real drop, then only the sender is slow
+    assert parts(["queue"] + ["cca"] * 9) == [(10, 11, "recovering")]
+    assert parts(["wait"] + ["cca"] * 9) == [(10, 11, "slow sender")]            # a queue of 5 ms, as after every keyframe, is no cause
     assert parts(["cca"] * 6 + ["drop"] + ["cca"] * 3) == [(10, 11, "slow sender")]           # the drop came later: not its cause
     assert parts(["cca", "drop"] * 5)[0][0] == 10 and parts(["cca", "drop"] * 5)[-1][1] == 11

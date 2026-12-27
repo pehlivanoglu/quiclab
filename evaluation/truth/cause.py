@@ -13,12 +13,12 @@ of these that is true:
   other   none of these: injected loss or jitter
 From them an episode is cut into parts of at least 200 ms:
   network       drop, queue or wait
-  recovering    cca after a late frame with a network cause in the same episode, or less than 1 s after network
+  recovering    cca after a network part, a drop or a long queue in the same episode, or less than 1 s after network
                 congestion: the network is free again, the sender still slow
   slow sender   cca with no such congestion before it
   other
-`start` is what started the episode: the cause of the first part, or network when a real drop or queue in its first 200 ms
-left the sender slow. "not checked": a link that can queue has no usable packet records.
+`start` is what started the episode: the cause of the first part, or network when a real drop or queue (the first two causes,
+not `wait`: the keyframes of all clients make a short queue every second) in its first 200 ms left the sender slow. "not checked": a link that can queue has no usable packet records.
 """
 from __future__ import annotations
 
@@ -136,9 +136,10 @@ def parts_of(kinds: list[str], known: np.ndarray, t_onset: float, t_end: float, 
         if not runs or runs[-1][1] != word:
             runs.append([float(t) if runs else t_onset, word])
     runs = merge_short(runs, t_end)
-    first = next((float(t) for kind, t in zip(kinds, known) if kind in NETWORK), math.inf)
+    first = next((float(t) for kind, t in zip(kinds, known) if kind in ("drop", "queue")), math.inf)
     ends = [x[0] for x in runs[1:]] + [t_end]
-    # a network cause in the first 200 ms of a part, too short for a part of its own, still came first
+    # a drop or a long queue in the first 200 ms of a part, too short for a part of its own, still came first
+    first = min([first] + [a for a, word in runs if word == "network"])
     return [(a, b, word if word != "cca" else "recovering" if after_network or first < a + PART_S else "slow sender")
             for (a, word), b in zip(runs, ends)]
 
