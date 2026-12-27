@@ -1,7 +1,7 @@
 """SBD baselines DCW, rmcatSBD and dcSBD (not FlowBot itself), from
 CobottleneckDetector in FlowBot src/detector.py (github.com/PrinceS17/flowbot,
 commit a7a21fa). Every method below except __init__ is copied verbatim from that
-class (extracted by AST); see README.md.
+class (extracted by AST); see docs/design/baselines.md. Exception: _dcw_classify_segment, a faster form.
 
 __init__ is quiclab's: the original requires ground-truth labels, unpickles a
 scikit-learn 0.24 bottleneck classifier and sets torch threads, none of which
@@ -199,53 +199,42 @@ class CobottleneckDetector:
         return res, latent
 
     def _dcw_classify_segment(self, segment):
-        # TODO(Bowen): use pairwise flow owd correlations
-        # TODO(Bowen): when using all flat signals, out is nan
-
+        """quiclab's faster form of the original (kept in test_sbd_baselines.py): that one filters the delays of both flows
+        again for every pair, 340 s for 100 clients and 180 s. Here every flow is filtered once; the rest is the same."""
         level = 6
-        n_flow = segment.flow.nunique()
+        flows = segment.flow.unique()
+        n_flow = len(flows)
         th = self.model_th or 0.5
 
-        d1 = DeNoise(segment)
-        d2 = DeNoise(segment)
+        d = DeNoise(segment)
+        flat, out = np.zeros(n_flow, bool), [None] * n_flow
+        for i, flow in enumerate(flows):
+            d.load_flow(flow)
+            if d.flow.nunique() == 1:
+                flat[i] = True
+                continue
+            coe = d.dwt(level)
+            d.threshold(coe)
+            x = d.idwt(d.soft_threshold(coe))
+            std = np.std(x) if np.std(x) else 1
+            assert not np.isnan(std), f'flow {i} has NaN in out!'
+            out[i] = (x - np.mean(x)) / std
+        length = max((len(x) for x in out if x is not None), default=1)
+        z = np.array([np.zeros(length) if x is None else x for x in out])
+        together = (z @ z.T / length > th).tolist()
+
         flow_list = [-1 for i in range(n_flow)]
         group_number = 0
         flow_list[0] = 0
-
-        for flow1 in range(n_flow): # how many flow we need to deal with?
-            # flow 1/2 is the index, while flow 1/2_seg is the real flow number
-            flow1_seg = segment.flow.unique()[flow1]
-            d1.load_flow(flow1_seg)
-            if d1.flow.nunique() == 1:
-                # print(f' Warning: flow {flow1} has only one value, set group to NaN!')
+        for flow1 in range(n_flow):
+            if flat[flow1]:
                 flow_list[flow1] = -1
                 continue
-            coe1 = d1.dwt(level)
-            d1.threshold(coe1)
-            coe1 = d1.soft_threshold(coe1)
-            out1 = d1.idwt(coe1)
             for flow2 in range(flow1 + 1, n_flow):
-                flow2_seg = segment.flow.unique()[flow2]
-                d2.load_flow(flow2_seg)
-
-                if d2.flow.nunique() == 1:
-                    # print(f' Warning: flow {flow2} has only one value, set group to NaN!')
+                if flat[flow2]:
                     flow_list[flow2] = -1
                     continue
-                coe2 = d2.dwt(level)
-                d2.threshold(coe2)
-                coe2 = d2.soft_threshold(coe2)
-                out2 = d2.idwt(coe2)
-                std1 = np.std(out1) if np.std(out1) else 1
-                std2 = np.std(out2) if np.std(out2) else 1
-                # assert np.std(out1) != 0 and np.std(out2) != 0, \
-                #     f'flow {flow1} and {flow2} has std 0 in out!'
-                assert not (np.isnan(std1) or np.isnan(std2)), \
-                    f'flow {flow1} and {flow2} has NaN in out!'
-                out1 = (out1 - np.mean(out1)) / (std1 * len(out1))
-                out2 = (out2 - np.mean(out2)) / (std2)
-                result = np.correlate(out1, out2)
-                if result[0] > th:
+                if together[flow1][flow2]:
                     if flow_list[flow2] == -1:
                         flow_list[flow2] = flow_list[flow1]
                     else:

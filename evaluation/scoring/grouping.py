@@ -6,7 +6,7 @@ Reads the answers in <RUN>/baselines/<method>.csv or <RUN>/grouping/<method>.csv
 label; the same label in a window = one group). The truth is computed from the recording. Writes to DIR
   moments.csv   every stretch of time with the same truth and the same answer: both, and all measures
   groups.csv    every true group: found or not, after how long and at which answer
-  runs.csv      the measures per run; summary.csv the mean over configurations, in total, per controller and queue type
+  runs.csv      the measures per run; sizes.csv the groups by size; summary.csv the mean over configurations, in total, per controller and queue type
 Rules (docs/design/grouping.md):
   - at every moment the method's latest answer counts; an answer is known at the end of its window
   - only clients congested by the network at that moment are looked at, and only moments with at least two of them
@@ -15,6 +15,9 @@ Rules (docs/design/grouping.md):
   - fb: precision, recall and F1 of FlowBot (Song et al. 2023, eq. 2-3); fbx: without the clients the method left alone
   - before the first answer every measure is 0
   - a true group is found when the method has it right for 1 s without a break, or until the group ends
+  - bc: B-cubed (Bagga and Baldwin 1998): precision and recall of each client's group, mean over the clients. Large groups
+    do not rule it as they rule the pair measures
+  - sizes.csv: the true groups by their number of clients (the most at one moment)
   - means are over time, so a method that answers more often does not weigh more
   - moments with one congested link and with several are kept apart
 """
@@ -42,13 +45,15 @@ TRIVIAL = (ONE_GROUP, ALONE, RANDOM)
 DRAWS = 20
 STAYS_S = 1.0            # right for a few ms, while the first clients become congested, is chance
 LINKS = ("one", "several")
-MEASURES = ("exact", "ari", "fb_p", "fb_r", "fb_f1", "fbx_p", "fbx_r", "fbx_f1", "groups_ratio")
+SIZES = ((2, 5), (6, 20), (21, 60), (61, None))
+MEASURES = ("exact", "ari", "fb_p", "fb_r", "fb_f1", "fbx_p", "fbx_r", "fbx_f1", "bc_p", "bc_r", "bc_f1", "groups_ratio")
 MOMENT = ("run_id", "method", "t_start", "t_end", "links", "answer_no", "answer_at", "truth", "answer", *MEASURES)
-GROUP = ("run_id", "method", "link", "t_start", "t_end", "clients", "links", "found", "delay_s", "answers", "right_share")
+GROUP = ("run_id", "method", "link", "t_start", "t_end", "clients", "size", "links", "found", "delay_s", "answers", "right_share")
 RUN = ("run_id", "config", "cc", "queue", "method", "links", "scored_s", *MEASURES, "no_answer", "groups", "found", "right_share",
        "delay_median_s", "answers_median")
 SUMMARY = ("group", "value", "links", "method", "configs", "scored_s", *MEASURES, "no_answer", "groups", "found", "right_share",
            "delay_median_s", "answers_median")
+SIZE = ("size", "links", "method", "configs", "groups", "found", "right_share", "delay_median_s", "answers_median")
 
 
 def clusters(label: dict) -> list[frozenset]:
@@ -81,6 +86,14 @@ def flowbot(truth: list[frozenset], answer: list[frozenset]) -> tuple[float, flo
     return p, r, 2 * p * r / (p + r)
 
 
+def bcubed(truth: list[frozenset], answer: list[frozenset]) -> tuple[float, float, float]:
+    """For every client: which share of its group in the answer belongs there, and which share of its true group is there"""
+    n = sum(map(len, truth))
+    both = [(len(a & b), len(a), len(b)) for a in truth for b in answer]
+    p, r = sum(x * x / b for x, _, b in both) / n, sum(x * x / a for x, a, _ in both) / n
+    return p, r, 2 * p * r / (p + r)
+
+
 def measure(truth: dict[str, str], answer: dict[str, object] | None) -> dict:
     """truth: {client: link} of the scored clients; answer: {client: label} of the method, of any clients, or None"""
     several = len(set(truth.values())) > 1
@@ -91,9 +104,11 @@ def measure(truth: dict[str, str], answer: dict[str, object] | None) -> dict:
     grouped = [c for c in truth if c in answer and size[answer[c]] > 1]
     t, a = clusters(truth), clusters(mine)
     fb = flowbot(t, a)
+    bc = bcubed(t, a)
     fbx = flowbot(clusters({c: truth[c] for c in grouped}), clusters({c: mine[c] for c in grouped}))
     return {"exact": len(set(t) & set(a)) / len(t), "ari": ari(t, a) if several else None, "fb_p": fb[0], "fb_r": fb[1], "fb_f1": fb[2],
-            "fbx_p": fbx[0], "fbx_r": fbx[1], "fbx_f1": fbx[2], "groups_ratio": len(a) / len(t)}
+            "fbx_p": fbx[0], "fbx_r": fbx[1], "fbx_f1": fbx[2],
+            "bc_p": bc[0], "bc_r": bc[1], "bc_f1": bc[2], "groups_ratio": len(a) / len(t)}
 
 
 def trivial(truth: dict[str, str], method: str) -> dict:
@@ -173,7 +188,7 @@ def true_groups(rows: list[dict], answers: list[tuple[float, dict]]) -> list[dic
             several = sum(r["t_end"] - r["t_start"] for r in e if r["links"] == "several")
             out.append({"method": e[0]["method"], "link": link, "t_start": t0, "t_end": e[-1]["t_end"],
                         "clients": ";".join(sorted({c for r in e for c, x in r["link_of"].items() if x == link})),
-                        "links": LINKS[bool(several >= total / 2)], "found": int(start is not None),
+                        "size": max(Counter(r["link_of"].values())[link] for r in e), "links": LINKS[bool(several >= total / 2)], "found": int(start is not None),
                         "delay_s": "" if start is None else start - t0,
                         "answers": "" if start is None else sum(t0 < t <= start for t, _ in answers),
                         "right_share": sum(r["t_end"] - r["t_start"] for r in right) / total})
@@ -278,6 +293,22 @@ def summarize(runs: list[dict], groups: list[dict]) -> list[dict]:
     return out
 
 
+def by_size(runs: list[dict], groups: list[dict]) -> list[dict]:
+    """How many of the true groups of each size a method found: the mean over configurations. Without the answers that know
+    nothing: they are not followed group by group"""
+    config = {r["run_id"]: r["config"] for r in runs}
+    out = []
+    for low, high in SIZES:
+        for n in LINKS:
+            here = [g for g in groups if g["links"] == n and low <= g["size"] <= (high or g["size"])]
+            for method in dict.fromkeys(g["method"] for g in here):
+                mine = [g for g in here if g["method"] == method]
+                per = [_of_groups([g for g in mine if config[g["run_id"]] == c]) for c in sorted({config[g["run_id"]] for g in mine})]
+                out.append({"size": f"{low}-{high}" if high else f"more than {low - 1}", "links": n, "method": method, "configs": len(per)} | _of_groups(mine)
+                           | {k: float(np.mean([p[k] for p in per])) for k in ("found", "right_share")})
+    return out
+
+
 def _tidy(rows: list[dict], fields) -> list[dict]:
     return [{k: "" if r[k] is None else round(r[k], 6) if isinstance(r[k], float) else r[k] for k in fields} for r in rows]
 
@@ -299,6 +330,7 @@ def main() -> None:
     C.write_csv(a.out / "groups.csv", _tidy(all_groups, GROUP), GROUP)
     C.write_csv(a.out / "runs.csv", _tidy(rows, RUN), RUN)
     C.write_csv(a.out / "summary.csv", _tidy(summary, SUMMARY), SUMMARY)
+    C.write_csv(a.out / "sizes.csv", _tidy(by_size(rows, all_groups), SIZE), SIZE)
     shown = ("links", "method", "configs", "scored_s", "exact", "ari", "fb_f1", "groups_ratio", "no_answer", "groups", "found", "delay_median_s", "answers_median")
     print(" ".join(f"{x[:18]:>18}" for x in shown))
     for r in _tidy(summary, shown + ("group",)):

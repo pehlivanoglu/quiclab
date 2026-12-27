@@ -18,7 +18,7 @@ from quiclab.exceptions import OrchestratorError
 from quiclab.config.schema import load_topology
 from quiclab.config.scenario import load_scenario
 from quiclab.orchestrator.routing import addressed_links
-from quiclab.runtime import node_loopback_ips
+from quiclab.runtime import TESTBED_NODES, node_loopback_ips
 
 
 def path_between(graph, src, dst):
@@ -150,7 +150,8 @@ def export(plan, folder, cca, sim=False):
     top = load_topology(folder / "topology.yaml")
     load_scenario(folder / "scenario.yaml", top)
     if not sim:
-        node_loopback_ips(top)
+        if len(node_loopback_ips(top)) > TESTBED_NODES:
+            raise OrchestratorError(f"more than {TESTBED_NODES} nodes")
         addressed_links(top)
 
 

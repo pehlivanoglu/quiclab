@@ -350,7 +350,7 @@ function drawCdf(d, split) {
 let onResize = null;
 
 const MEASURE = [["exact", "Exactly right", pct], ["ari", "ARI", (v) => num(v)], ["fb_p", "FlowBot P", (v) => num(v)], ["fb_r", "FlowBot R", (v) => num(v)], ["fb_f1", "FlowBot F1", (v) => num(v)],
-  ["fbx_p", "Without lone P", (v) => num(v)], ["fbx_r", "Without lone R", (v) => num(v)], ["fbx_f1", "Without lone F1", (v) => num(v)], ["groups_ratio", "Groups / true", (v) => num(v)], ["no_answer", "No answer yet", pct],
+  ["fbx_p", "Without lone P", (v) => num(v)], ["fbx_r", "Without lone R", (v) => num(v)], ["fbx_f1", "Without lone F1", (v) => num(v)], ["bc_p", "B-cubed P", (v) => num(v)], ["bc_r", "B-cubed R", (v) => num(v)], ["bc_f1", "B-cubed F1", (v) => num(v)], ["groups_ratio", "Groups / true", (v) => num(v)], ["no_answer", "No answer yet", pct],
   ["found", "Groups found", pct], ["right_share", "Right share of a group's time", pct], ["delay_median_s", "Median delay s", (v) => num(v, 1)], ["answers_median", "Answers until right", (v) => num(v, 1)]];
 function groupingPanel(d, vs, split, links, change) {
   const rows = d.grouping.filter((x) => x.group === split && x.links === links);
@@ -375,6 +375,9 @@ function groupingPanel(d, vs, split, links, change) {
         MEASURE.map(([k, , f]) => valueCell(x, k, f, o)).join("")}</tr>`;
     }).join(""))}</div>`));
   }
+  const sizes = (d.grouping_sizes || []).filter((x) => x.links === links);
+  if (sizes.length) p.append(node(`<details><summary>True groups by number of clients</summary>${table(`<th>Clients</th><th class="l">Method</th><th>Configs</th><th>Groups</th><th>Found</th><th>Right share of a group's time</th><th>Median delay s</th>`,
+    sizes.map((x) => `<tr><td>${esc(x.size)}</td><td class="l">${esc(methodName(x.method))}</td><td>${x.configs}</td><td>${x.groups}</td><td>${pct(x.found)}</td><td>${pct(x.right_share)}</td><td>${num(x.delay_median_s, 1)}</td></tr>`).join(""))}</details>`));
   const wrong = d.groups.filter((x) => !x.found && x.links === links).sort((a, b) => (b.t_end - b.t_start) - (a.t_end - a.t_start));
   p.append(jumpList("True groups that a method did not find", `<th>Run</th><th class="l">Method</th><th class="l">Link</th><th class="l">Clients</th><th>From s</th><th>Lasted s</th><th>Right share</th>`, wrong,
     (x) => `<td>${esc(x.run_id)}</td><td class="l">${esc(methodName(x.method))}</td><td class="l">${esc(x.link)}</td><td class="l wrap">${esc(x.clients.replaceAll(";", ", "))}</td><td>${num(x.t_start, 1)}</td><td>${

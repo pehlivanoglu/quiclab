@@ -273,7 +273,7 @@ h3 { font-size: 15px; margin: 0 0 8px; }
 .scenario-group > summary.current { box-shadow: inset 3px 0 0 var(--s1); }
 .error { background: #fff0ee; border: 1px solid #f0b8b0; border-radius: 8px; color: #8f1d12; font-size: 14px; padding: 12px 14px; overflow-wrap: anywhere; }
 .command { background: #eeede8; border-radius: 6px; display: block; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 8px 0; overflow-wrap: anywhere; padding: 8px 10px; }
-.client-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.client-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 190px; overflow-y: auto; }
 .client-chip { align-items: center; background: var(--surface-1); border: 1px solid var(--border); border-radius: 999px; cursor: pointer; display: inline-flex; font: inherit; font-size: 12.5px; gap: 6px; padding: 3px 10px; }
 .client-chip.off { opacity: .45; }
 .client-chip.focus { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }

@@ -45,6 +45,8 @@ DETECTOR = "gcc"
 METHODS = ("dcw-oracle", "rmcat_sbd-oracle", "dc_sbd-oracle", "rfc8382", "hayes", "flowmate")
 MIN_CONFIGS = 8          # below that an interval from the configurations themselves would say too little
 DRAWS = 2000
+GB_PER_CLIENT_S = 1.1e-4  # memory for one run: 1.9 GB with 100 clients and 180 s, 3.5 GB with 1000 clients and 36 s (2026-12-26)
+MEMORY_SHARE = 0.8       # of the free memory
 OLD = "older recording: network settings and code version were not written down"
 CONGESTION = ("run_id", "config", "cc", "queue", "start", "congestions", "congested_s", "median_s", "watched_s")
 HEALTH = ("run_id", "status", "fault", "warnings", "commit", "changed_files")
@@ -269,6 +271,20 @@ def cautions(runs: list[dict], health: list[dict], grouping: list[dict]) -> list
     return out
 
 
+def fitting_jobs(runs: list[Path], jobs: int, free_gb: float) -> int:
+    """So many runs at once that the largest ones fit into the free memory together; at least one"""
+    need = []
+    for run in runs:
+        topo = load_topology(run / "topology.yaml")
+        need.append(0.3 + GB_PER_CLIENT_S * len(topo.subscribers) * load_scenario(run / "scenario.yaml", topo).duration_s)
+    need = np.cumsum(sorted(need, reverse=True)[:jobs])
+    return max(1, int(np.sum(need <= MEMORY_SHARE * free_gb)))
+
+
+def free_memory_gb() -> float:
+    return next(int(x.split()[1]) for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable")) / 1e6
+
+
 def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
     campaign = Path(campaign)
     runs = sorted(d for d in campaign.iterdir() if (d / "topology.yaml").exists() and run_finished(d)) if campaign.is_dir() else []
@@ -276,7 +292,7 @@ def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
         raise SystemExit(f"{campaign}: no finished run")
     out, code, t0 = campaign / "evaluation", code_hash(), time.monotonic()
     results = []
-    with ProcessPoolExecutor(min(jobs, len(runs))) as pool:
+    with ProcessPoolExecutor(fitting_jobs(runs, jobs, free_memory_gb())) as pool:
         work = [(run, pool.submit(cached, run, out, code)) for run in runs]
         for i, (run, job) in enumerate(work, 1):
             try:
@@ -297,12 +313,13 @@ def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
     false_alarm_intervals(d_sum, detector)
     g_sum = with_intervals(S.summarize(grouping, groups), [S.summarize(*x) for x in by_config(grouping, groups)], g_key,
                            (*S.MEASURES, "found", "right_share")) if grouping else []
+    sizes = S.by_size(grouping, groups) if grouping else []
     c_sum = summarize_congestion(congestion, episodes)
     health = [r["health"] for r in results]
     data = {"campaign": campaign.name, "made": time.strftime("%Y-%m-%d %H:%M"), "evaluation_code": code, "commit": code_version()["commit"],
             "detector_name": DETECTOR, "methods": list(METHODS), "min_configs": MIN_CONFIGS, "cautions": cautions(good, health, grouping),
             "runs": [r["about"] | {"status": r["health"]["status"]} for r in results], "health": health, "congestion": c_sum, "detector": d_sum,
-            "grouping": g_sum, "events": events, "episodes": episodes, "groups": groups, "detector_runs": detector, "grouping_runs": grouping}
+            "grouping": g_sum, "grouping_sizes": sizes, "events": events, "episodes": episodes, "groups": groups, "detector_runs": detector, "grouping_runs": grouping}
     out.mkdir(exist_ok=True)
     (out / "results.json").write_text(json.dumps(plain(data)))
 
@@ -312,7 +329,7 @@ def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
     for name, rows, fields in (("health", [h | {"warnings": " | ".join(h["warnings"])} for h in health], HEALTH), ("events", events, EVENTS),
                                ("congestion", c_sum, None), ("congestion-runs", congestion, CONGESTION), ("detector", flat(d_sum), None),
                                ("detector-runs", detector, D.RUN), ("detector-congestions", episodes, D.EPISODE), ("grouping", flat(g_sum), None),
-                               ("grouping-runs", grouping, S.RUN), ("grouping-groups", groups, S.GROUP)):
+                               ("grouping-sizes", sizes, S.SIZE), ("grouping-runs", grouping, S.RUN), ("grouping-groups", groups, S.GROUP)):
         if fields or rows:
             fields = fields or tuple(rows[0])
             C.write_csv(out / f"{name}.csv", S._tidy(rows, fields), fields)
@@ -323,7 +340,7 @@ def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("campaign", type=Path)
-    ap.add_argument("--jobs", type=int, default=4, help="runs at the same time")
+    ap.add_argument("--jobs", type=int, default=4, help="runs at the same time; fewer when the memory does not hold them")
     a = ap.parse_args()
     data = evaluate(a.campaign, a.jobs)
     if failed := [h["run_id"] for h in data["health"] if h["fault"].startswith("evaluation failed")]:

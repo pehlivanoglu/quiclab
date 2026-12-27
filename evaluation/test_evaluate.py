@@ -52,6 +52,7 @@ def camp(tmp_path, monkeypatch):
                 "congestion": [{k: det.get(k, 1) for k in E.CONGESTION}], "events": []}
     monkeypatch.setattr(E, "evaluate_run", pretend)
     monkeypatch.setattr(E, "run_finished", lambda d: True)
+    monkeypatch.setattr(E, "fitting_jobs", lambda runs, jobs, free: 2)
     return tmp_path / "camp", calls
 
 
@@ -88,6 +89,17 @@ def test_a_crash_is_reported_not_hidden(camp, monkeypatch):
     monkeypatch.setattr(E, "evaluate_run", crash)
     d = E.evaluate(folder, say=lambda x: None)
     assert {h["run_id"]: h["fault"] for h in d["health"]}["a-r2"] == "evaluation failed: RuntimeError: boom"
+
+
+def test_large_runs_are_evaluated_one_by_one(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    size = {"small": (17, 180), "large": (1000, 180)}
+    monkeypatch.setattr(E, "load_topology", lambda path: SimpleNamespace(subscribers=[0] * size[path.parent.name][0], s=size[path.parent.name][1]))
+    monkeypatch.setattr(E, "load_scenario", lambda path, topo: SimpleNamespace(duration_s=topo.s))
+    small, large = tmp_path / "small", tmp_path / "large"
+    assert E.fitting_jobs([small] * 9, 4, 55) == 4
+    assert E.fitting_jobs([large] * 9, 4, 55) == 2                   # 20 GB each
+    assert E.fitting_jobs([small, large, small], 4, 27) == 3 and E.fitting_jobs([small, large, small], 4, 10) == 1
 
 
 def test_no_finished_run(tmp_path):

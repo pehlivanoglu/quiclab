@@ -44,6 +44,25 @@ def test_flowbot():
     assert (alone["fb_p"], alone["fb_r"], alone["fbx_f1"]) == (1, 0.5, 0)
 
 
+def test_bcubed():
+    """By hand. a1 and a2: 2 of 3 in their group belong there, all of theirs are there; b1: 1 of 3 and 1 of 2; b2: 1 of 1 and 1 of 2"""
+    m = S.measure(AB, answer("a1 a2 b1", "b2"))
+    assert m["bc_p"] == pytest.approx((2 / 3 + 2 / 3 + 1 / 3 + 1) / 4) and m["bc_r"] == pytest.approx((1 + 1 + 1 / 2 + 1 / 2) / 4)
+    assert S.measure(AB, answer("a1 a2", "b1 b2"))["bc_f1"] == 1
+    assert S.measure(AB, None)["bc_f1"] == 0
+
+
+def test_groups_by_size():
+    """Two configurations count alike, whatever their number of groups; the border of a class belongs to it"""
+    def group(run, size, found, links="several"):
+        return {"run_id": run, "method": "m", "size": size, "links": links, "found": found, "right_share": found / 2, "delay_s": 1.0 if found else "", "answers": 1 if found else ""}
+    runs = [{"run_id": "a-r1", "config": "a"}, {"run_id": "a-r2", "config": "a"}, {"run_id": "b-r1", "config": "b"}]
+    rows = S.by_size(runs, [group("a-r1", 2, 1), group("a-r1", 5, 1), group("a-r2", 5, 1), group("b-r1", 5, 0), group("b-r1", 6, 1), group("b-r1", 61, 0),
+                            group("b-r1", 60, 1, "one")])
+    assert [(r["size"], r["links"], r["configs"], r["groups"], r["found"], r["right_share"]) for r in rows] == [
+        ("2-5", "several", 2, 4, 0.5, 0.25), ("6-20", "several", 1, 1, 1, 0.5), ("21-60", "one", 1, 1, 1, 0.5), ("more than 60", "several", 1, 1, 0, 0)]
+
+
 def test_one_link_has_no_ari():
     assert S.measure({"a1": "A", "a2": "A"}, answer("a1 a2"))["ari"] is None
 
