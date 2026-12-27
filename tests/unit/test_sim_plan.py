@@ -48,6 +48,13 @@ def test_a_queue_without_rate_changes_has_a_fixed_limit(tmp_path):
     assert "limit_max_p" not in egress(write(tmp_path, {"aqm": "pfifo", "queue_limit_packets": 150}))
 
 
+def test_only_a_link_with_a_rate_can_drop(tmp_path):
+    """The frames of 1000 clients leave at the same moment: a queue of 1000 packets on an unlimited link dropped 3-4 % of all"""
+    write(tmp_path, {"aqm": "pfifo", "queue_limit_packets": 150})
+    limits = {(e["node"], e["peer"]): int(e["limit_p"]) for e in records(tmp_path, "egress")}
+    assert limits.pop(("r", "c")) == 150 and len(limits) == 3 and set(limits.values()) == {P.UNLIMITED_P} and P.UNLIMITED_P >= 1_000_000
+
+
 def test_the_limit_of_codel_does_not_follow_the_rate(tmp_path):
     write(tmp_path, {"aqm": "codel", "queue_limit_packets": 1000, "ecn": False}, [(5, 1)])
     assert "limit_max_p" not in egress(tmp_path) and "limit_p" not in records(tmp_path, "linkevent")[0]

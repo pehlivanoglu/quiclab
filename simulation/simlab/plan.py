@@ -40,6 +40,8 @@ from quiclab.runtime import all_node_ids, edge_interfaces, node_loopback_ips, tr
 # Simulation constants (tags as in docs/design/simulation.md).
 UNSHAPED_BPS = 10_000_000_000      # (FLAG) a direction without bandwidth: veth, effectively unlimited
 NETEM_LIMIT_P = 50_000             # (M) shaping.py _NETEM_LIMIT_PKTS: queue of a direction with netem, no AQM
+UNLIMITED_P = 1_000_000            # queue of a direction without rate, delay and AQM: it must never drop. 1000 packets did, with 1000
+                                   # clients whose frames leave at the same moment (3-4 % of all packets of SIM4 and SIM5, 2026-12-27)
 HTB_LEAF_LIMIT_P = 1_000           # (FLAG) rate-only direction without AQM: htb's default leaf, txqueuelen 1000
 SEGMENT = 1208                     # (M) TCP payload: 1208 + 52 = 1260 B IP packet, the testbed's 1232 B QUIC packet
 # Delayed-ACK profiles (receiver side, per client):
@@ -200,7 +202,7 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
             queue = scen.router_queue(nid).on(peer) if nid in topo.routers else None
             aqm = queue.aqm.value if queue is not None and queue.aqm is not None else None
             if aqm is None:
-                limit = NETEM_LIMIT_P if spec.delay_ms is not None else HTB_LEAF_LIMIT_P
+                limit = NETEM_LIMIT_P if spec.delay_ms is not None else UNLIMITED_P if spec.bandwidth_mbps is None else HTB_LEAF_LIMIT_P
                 lines.append("egress " + kv(node=nid, peer=peer, aqm="fifo", limit_p=limit))
                 continue
             if aqm not in ("pfifo", "codel", "pie", "red"):

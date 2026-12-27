@@ -38,6 +38,7 @@ Frame sizes, playback, the rule for missing frames (`qvideo/src/Missing.h`) and 
 | Socket buffers | 16 MiB; the real queue is in the application |
 | Unshaped links | 10 Gb/s; 100 Gb/s at scale (`--fast-links`: every direction for which the scenario gives no rate), because sources would otherwise drop traffic themselves |
 | Queue limits | from the scenario; a shaped queue without a limit is refused |
+| Links without a rate | 100 Gb/s and a queue of 1,000,000 packets, so they never drop. With 1000 packets (until 27 December 2026) the frames of 1000 clients, which leave at the same moment, lost 3-4 % of all packets in SIM4 and SIM5. The runs with 300 clients or fewer were not affected |
 | pfifo when the link rate changes | the limit changes with it, so the queue stays the same time (at least 10 packets) |
 | RED | thresholds and limit from the scenario; drop probability from `quiclab/orchestrator/shaping.py`; the averaging weight that `tc` derives from the burst; drops spread as in Linux (ns-3's `Wait` off, otherwise it drops a third as often). A rate change is refused |
 
