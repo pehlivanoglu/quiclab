@@ -113,6 +113,13 @@ def test_the_planned_links_are_the_congested_ones(plans, name):
         assert e["expect"] == sorted(c for x in e["links"].values() for c in x)
     if name in ("N1", "N2", "N3"):
         assert any(e["type"] == "salvo" for e in p.scenario["events"]) == (name == "N3"), "web transfers would congest N1 and N2"
+        if name != "N3":                                                       # the paced flows of a link never all start together
+            starts = {}
+            for e in p.scenario["events"]:
+                if e.get("process") == "tcp":
+                    starts.setdefault(e["route"], []).append(e["phase_s"])
+            for x in starts.values():
+                assert [b - a for a, b in zip(x, x[1:])] == pytest.approx([4 / len(x)] * (len(x) - 1), abs=0.002) and x[-1] < 4
         extra = Counter()
         for e in p.scenario["events"]:
             assert e["type"] != "flow"

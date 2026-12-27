@@ -123,14 +123,16 @@ class Net:
         self.add(at, kind, id=name, route=link, process="poisson", flow_weights=[1.0] * UDP_FLOWS, seed=seed, **more)
 
     def mixed(self, link: str, web: bool = True) -> None:
-        """Calm background: paced on/off TCP, short web transfers, a little UDP. Without web the paced TCP has their share too"""
+        """Calm background: paced on/off TCP, short web transfers, a little UDP. Without web the paced TCP has
+        their share too, and its flows start evenly spread: two at once would congest the line of a phone"""
         total, rng = self.calm(link), random.Random(f"calm-{self.seed}-{link}")
         tcp = TCP_SHARE if web else TCP_SHARE + WEB_SHARE
         n = min(PACED_MAX, max(1, round(tcp * total / PACED_MBPS)))
+        same = None if web else rng.random()
         for i in range(n):
             self.add(0, "bg", id=f"calm-{link}-tcp{i + 1}", route=link, duration_s=self.duration, rate_mbps=round(tcp * total / n / TCP_WIRE, 3),
                      process="tcp", cc="bbr" if i % 4 == 3 else "cubic", on_s=ON_S, off_s=OFF_S,
-                     phase_s=round((i + rng.random()) * (ON_S + OFF_S) / n, 3))
+                     phase_s=round((i + (rng.random() if web else same)) * (ON_S + OFF_S) / n, 3))
         if web:
             self.web(link, WEB_SHARE * total, rng)
         self.udp(0, "bg", link, f"calm-{link}-udp", (1 - TCP_SHARE - WEB_SHARE) * total, self.duration)
