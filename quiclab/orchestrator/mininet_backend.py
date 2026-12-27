@@ -654,6 +654,13 @@ def _flow_port(topology: TopologyConfig, scenario: Scenario, flow_id: str) -> in
     return topology.defaults.traffic.base_port + scenario.traffic_ids().index(flow_id)
 
 
+def iperf_server_argv(ip: str, port: int) -> list[str]:
+    """The servers start before the run and wait for their flow. iperf3 counts that wait as time without data: after its
+    limit of 120 s a flow that starts on a congested link is given up (`idle timeout for receiving data`). So the limit is
+    a day, longer than any run."""
+    return ["iperf3", "-s", "-1", "-B", ip, "-p", str(port), "--rcv-timeout", "86400000"]
+
+
 def _start_iperf_servers(net, topology: TopologyConfig, scenario: Scenario, record: RunRecord, info) -> list:
     flows = scenario.flows()
     if not flows:
@@ -664,7 +671,7 @@ def _start_iperf_servers(net, topology: TopologyConfig, scenario: Scenario, reco
     for flow in flows:
         receiver = topology.traffic.routes[flow.route].path[-1]
         port = _flow_port(topology, scenario, flow.id)
-        argv = ["iperf3", "-s", "-1", "-B", aliases[flow.route][1], "-p", str(port)]
+        argv = iperf_server_argv(aliases[flow.route][1], port)
         started.append((receiver, _popen(net, receiver, argv, record.run_dir / "logs" / f"{flow.id}-server.log")))
     deadline = time.monotonic() + topology.startup.traffic_ready_timeout_s
     for flow in flows:

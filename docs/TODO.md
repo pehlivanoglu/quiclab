@@ -17,6 +17,7 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
   - done (user, 2026-12-26): shorter waits after a failed UP (6-12, then 12-24 GOPs), B8 with 6.5 Mb/s, B6 and B4 with new expectations, the detector's main result without the congestions after an UP
   - done: the suite `abr` again, 411 of 435 right (2026-12-26). Open: why BBR goes down once in B10 (1 % loss, RTT 200 ms, 15 of 15) and B8 (6.5 Mb/s, 7 of 15) without a planned congestion; look for the same in N1 and N2
   - done (user, 2026-12-26): 12 congestions per run and gaps of at least 25 s. Next: smoke of some scenarios, then the rest of repetition 1 and one repetition of the simulation in the same night; later 5 repetitions of everything, 10 of Q, K and C
+  - first smoke stopped (2026-12-27): iperf3 gave up 24 of 30 flows of Q1 that started after 120 s, because its servers wait from the start of the run. Fixed: their limit is now a day (`iperf_server_argv`)
   - smoke: the calm background of paced TCP and web transfers runs on the testbed for the first time
   - pilot: values of section 3 there, and whether clients have their quality back within the 25 s gaps
 - [ ] **Study what the bitrate adaptation does to the results, in the audit night and in the real runs (user, 2026-12-26): what does it change, how much, and how?**

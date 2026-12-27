@@ -23,6 +23,7 @@ from quiclab.orchestrator.mininet_backend import (
     client_facing_router_interfaces,
     initial_shaping_commands,
     iperf_client_argv,
+    iperf_server_argv,
     iperf_json_to_csv,
 )
 from quiclab.orchestrator.scenario_runner import EventLog, ScenarioRunner
@@ -226,6 +227,11 @@ def test_iperf_client_argv() -> None:
     assert "-u" not in tcp and tcp[tcp.index("-C") + 1] == "cubic"
     assert tcp[tcp.index("-p") + 1] == "5202"
     assert tcp[tcp.index("-B") + 1] == "10.100.0.1"
+
+
+def test_an_iperf_server_waits_for_a_late_flow() -> None:
+    argv = iperf_server_argv("10.100.0.2", 5202)
+    assert int(argv[argv.index("--rcv-timeout") + 1]) >= 86_400_000        # ms; the default of 120 s broke flows after 120 s
 
 
 class _FakeNode:
