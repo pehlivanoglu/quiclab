@@ -829,9 +829,9 @@ def service_stats(table, epoch_mono_ns: int, caps: list[tuple[float, float]],
     back after idle; burst_gaps: how many gaps that left out;
     jitter_us_p1 / jitter_us_p99: gap - ideal in microseconds;
     win20_n / win20_within5: busy periods (chains of backlogged gaps) cut into consecutive
-    windows from their start (20 ms, longer below 15 Mb/s: window_ns); share of windows whose
-    dequeued bytes are within +-5 % of C x window (windows with a capacity change inside are
-    skipped); win_ms: the longest window used."""
+    windows from their start and from every capacity change inside them (20 ms, longer below
+    15 Mb/s: window_ns); share of windows whose dequeued bytes are within +-5 % of C x window;
+    win_ms: the longest window used."""
     import numpy as np
     from quiclab.orchestrator.shaping import htb_burst_bytes
     nan = float("nan")
@@ -874,17 +874,19 @@ def service_stats(table, epoch_mono_ns: int, caps: list[tuple[float, float]],
     last = idx[np.r_[np.diff(idx) > 1, True]] + 1          # a busy period covers packets first .. last
     cum = np.r_[0, np.cumsum(length)]
     ok, win_max = [], 0
+    changes = when * 1e9 + epoch_mono_ns
     for a, b in zip(first, last):
-        k, ta = 0, t_deq[a]
-        win = window_ns(float(cap_at(np.array([ta]))[0]))
-        win_max = max(win_max, win)
-        while ta + (k + 1) * win <= t_deq[b]:
-            w0, w1 = ta + k * win, ta + (k + 1) * win
-            c0, c1 = cap_at(np.array([w0, w1]))
-            if c0 == c1:
-                i0, i1 = np.searchsorted(t_deq, [w0, w1], side="right")
-                ok.append(abs((cum[i1] - cum[i0]) * 8 / (c0 * win / 1e9) - 1) <= 0.05)
-            k += 1
+        # every rate has its own windows: one of 12 Mb/s holds only one or two packets after a fall to 0.7 Mb/s
+        inside = changes[(changes > t_deq[a]) & (changes < t_deq[b])].astype(np.int64)
+        edges = [int(t_deq[a]), *inside.tolist(), int(t_deq[b])]
+        for lo, hi in zip(edges, edges[1:]):
+            c = float(cap_at(np.array([(lo + hi) // 2]))[0])
+            win = window_ns(c)
+            if lo + win > hi:
+                continue
+            win_max = max(win_max, win)
+            at = np.searchsorted(t_deq, np.arange(lo, hi + 1, win), side="right")
+            ok.extend((np.abs(np.diff(cum[at]) * 8 / (c * win / 1e9) - 1) <= 0.05).tolist())
     if ok:
         out.update(win20_n=len(ok), win20_within5=float(np.mean(ok)), win_ms=round(win_max / 1e6, 2))
     return out

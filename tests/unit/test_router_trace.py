@@ -197,6 +197,19 @@ def test_service_stats_ideal_link_is_one():
     assert rt.window_ns(100e6) == rt.WIN20_NS and rt.window_ns(9.81e6) == 30_581_040
 
 
+def test_service_stats_measures_every_rate_with_its_own_window():
+    """The rate falls from 12 to 0.7 Mb/s while the link is busy: a window of 12 Mb/s would hold 1-2 packets."""
+    import pandas as pd
+    def link(slow):                                  # 1000 packets at 12 Mb/s, then 200 at `slow`
+        deq = [10**9 + k * 1_000_000 for k in range(1000)]
+        deq += [deq[-1] + 1_000_000 + round(k * 12_000 / slow * 1e3) for k in range(200)]
+        t = pd.DataFrame({"kind": ["dequeue"] * 1200, "t_enq_ns": [10**9] * 1200, "t_deq_ns": deq, "len": [1500] * 1200})
+        return rt.service_stats(t, 0, [(0.0, 12.0), (2.0, 0.7)])
+    good, bad = link(0.7), link(0.8)
+    assert good["win20_within5"] == 1.0 and good["win20_n"] == 39 + 7 and good["win_ms"] == 428.57
+    assert bad["win20_within5"] == pytest.approx(39 / bad["win20_n"]), "a link that is 14 % too fast is still found"
+
+
 def test_service_stats_tolerance_floor_15us():
     """Rate-independent jitter on a 100 Mb/s link (packet time 120 us): gaps of 134 / 106 us
     (+-14 us) are outside +-10 % (12 us) but inside the 15 us floor."""
