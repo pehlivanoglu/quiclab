@@ -150,7 +150,7 @@ The hard limit of CoDel and PIE stays at the larger of 1000 packets and 150 ms, 
 
 ### Background and the sizing rule
 
-**Calm load is 60 % of capacity, video at top quality included.** This is our own choice **[A]**; it equals the "moderate" level of the [TCP evaluation suite](https://www.ietf.org/archive/id/draft-irtf-iccrg-tcpeval-01.txt), an expired draft. The background part consists of about 80 % paced on/off TCP (chunked video and downloads), 15 % short web transfers and 5 % steady UDP (calls). These shares are rounded from fixed-network traffic categories with live video removed ([Sandvine 2024](https://www.sandvine.com/hubfs/Sandvine_Redesign_2019/Downloads/2024/GIPR/GIPR%202024.pdf)). Web transfers start only after 15 s **[A]**, so that the first 10 s stay calm. Every background path has a base RTT of 20-50 ms. Background enters just before its link and leaves just after it, so it loads no other link.
+**Calm load is 60 % of capacity, video at top quality included.** This is our own choice **[A]**; it equals the "moderate" level of the [TCP evaluation suite](https://www.ietf.org/archive/id/draft-irtf-iccrg-tcpeval-01.txt), an expired draft. The background part consists of about 80 % paced on/off TCP (chunked video and downloads), 15 % short web transfers and 5 % steady UDP (calls). **N1 and N2 have no web transfers** (user, 27 December 2026); the paced TCP has their share too. In the first night the web transfers congested links for 0.3-0.8 s at a time: real congestions, but these two must have none. These shares are rounded from fixed-network traffic categories with live video removed ([Sandvine 2024](https://www.sandvine.com/hubfs/Sandvine_Redesign_2019/Downloads/2024/GIPR/GIPR%202024.pdf)). Web transfers start only after 15 s **[A]**, so that the first 10 s stay calm. Every background path has a base RTT of 20-50 ms. Background enters just before its link and leaves just after it, so it loads no other link.
 
 **Overload must hold even when all video has backed off.** The old load numbers counted the video at a fixed bitrate. With adaptation, the four videos behind a 50 Mb/s leaf fall from 14.7 to 3.4 Mb/s on the wire, which is 23 % of the link. An overload planned at 120 % would then drop to 97 %. So we define the **floor load**: background plus video at its lowest quality, divided by capacity.
 
@@ -239,8 +239,8 @@ In slot C of the first round of both C1 and C2 (and of the third round of C1), t
 
 | ID, name | Setup | Known answer | Role |
 |---|---|---|---|
-| **N1** quiet_evening | T1, pfifo, mix, near. Leaves and core move between 60 and 75 % load (Poisson UDP), synchronised keyframes | No congestion, no alarm, no group | D |
-| **N2** noisy_air | T3, pfifo, near, 60 % load. V: jitter 5 ms, BBR and CUBIC only. H and O: 0.5 % loss, BBR and Copa only. Phones: rate steps from 12 to 10 Mb/s and back (at 8 Mb/s the load would reach 90 %), BBR only | Any late frames are **not** caused by the network. No group | H |
+| **N1** quiet_evening | T1, pfifo, mix, near. Leaves and core move between 60 and 75 % load (Poisson UDP), synchronised keyframes, no web transfers | No congestion, no alarm, no group | D |
+| **N2** noisy_air | T3, pfifo, near, 60 % load, no web transfers. V: jitter 5 ms, BBR and CUBIC only. H and O: 0.5 % loss, BBR and Copa only. Phones: rate steps from 12 to 10 Mb/s and back (at 8 Mb/s the load would reach 90 %), BBR only | Any late frames are **not** caused by the network. No group | H |
 | **N3** route_change | T2, pfifo, mix, near, 60 % load. All 8 clients of P1 get +60 ms for 10 s, later +120 ms for 10 s, at the same moment. Later 4 clients of each port get +120 ms. Three rounds; P1 and P2 change places. End 360 s | +60 ms is ambiguous, +120 ms is labelled late, but never "network". No group, although delays rise together | H |
 | **N4** planned_overload_pfifo | T1 with base slots, UDP120, **calm background UDP only**, pfifo, **all BBR**, near | Every client behind the link is congested by the network. Also the bridge to the simulation | D |
 | **N5** planned_overload_pie | As N4, but PIE, and BBR and CUBIC half and half in each group | Same. PIE with CUBIC is where our cause rule was weakest **[own]** | H |
@@ -313,7 +313,22 @@ A small error grows. With a 1 % false-pair rate and all true pairs found, pair p
 
 First measurements on 26 December 2026, with the video at a fixed bitrate: SIM1 took 47 s and 0.17 GB, SIM2 4 minutes and 1 GB. SIM4 cut to 10 s took 4.4 minutes, so a full run needs an hour or more. Scaled up, all 60 runs one after another need about 25 to 30 hours and 250 GB, more than the first estimate of 11 hours and 60 GB. The timing run (SIM3, then SIM4) must confirm it.
 
-**Calm keyframes can already count as congestion.** In SIM2 with keyframes of 5 x, 27 of 100 clients had 277 short congestions outside the planned events, median 0.4 s, each right after a keyframe. In the two calm stretches checked (5-20 s and 70-83 s) packets waited at most 37 ms on a region link, without a drop, yet keyframes needed 60-160 ms. So most of that time was spent at the sender, which sends the large keyframe at a limited rate. The number rose late in the run (102 of the 277 after 160 s). The same run with keyframes of 4 x had 111, at 17 clients: fewer, but not gone. SIM1 had none. This must be settled before the campaign (section 11).
+**Calm keyframes can already count as congestion.** In SIM2 with keyframes of 5 x, 27 of 100 clients had 277 short congestions outside the planned events, median 0.4 s, each right after a keyframe. In the two calm stretches checked (5-20 s and 70-83 s) packets waited at most 37 ms on a region link, without a drop, yet keyframes needed 60-160 ms. So most of that time was spent at the sender, which sends the large keyframe at a limited rate. The number rose late in the run (102 of the 277 after 160 s). The same run with keyframes of 4 x had 111, at 17 clients: fewer, but not gone. SIM1 had none.
+
+**Why keyframes are late in the simulation, measured on 27 December 2026.** SIM2 for 70 s without any event, one thing changed at a time (100 clients, one run each):
+
+| Change | Extra latency of a keyframe, median / p90 | Keyframes over 100 ms | Longest wait on any link |
+|---|---|---|---|
+| None (video share 45 %, all keyframes together, 4 x) | 40 / 74 ms | 1.41 % | 34 ms |
+| Video share 30 % | 32 / 54 ms | 0.07 % | 27 ms |
+| Video share 20 % | 26 / 34 ms | 0 | 18 ms |
+| No background traffic | 36 / 63 ms | 0.39 % | 39 ms |
+| Keyframes spread over the second | 10 / 21 ms | 0 | 34 ms |
+| Keyframes as large as the other frames | 3 / 7 ms | 0 | 16 ms |
+
+So the main reasons are the size of the keyframes and that all come at the same moment. The video share makes the longest delays longer. About half of the extra time (20 of 37 ms) passes before the last byte leaves the sender. In these calm 70 s the label finds almost nothing: 1.3 congestions per client-hour, 0.01 % of the time.
+
+In the full runs (first night), at least 12 s after the last event: 1.8-5.3 % of the keyframes are over 100 ms, but only 0.01-0.03 % over the playback deadline of 600 ms, and 0.5-2.3 % of the time is labelled congested. In SIM1, SIM2, SIM3 and SIM6 these congestions begin at a keyframe, and in 83-100 % of their late frames the controller holds the frame back; about half come after the client went up in quality. So they are what is left of an event, not the effect of the keyframes alone. **The scenarios stay as they are**: clients of one live channel do get their keyframes together, and K1 has the pair with shifted keyframes.
 
 ## 7. Coverage: what appears with what
 
@@ -406,7 +421,7 @@ Q1-Q5, S4, S10, S12 and S6 are held-out scenarios, so the pilot may only change 
 | CUBIC with RED | Q5 | Calm between events. In the old pilot, with 15 / 45 ms, an 8 Mb/s client was congested for 66 of 92 s **[own]** | Ask the user: other RED values, or CUBIC with RED only in robustness |
 | Return to top quality | Q1, S1 | Clients climb back within the 25 s gap (`abr-recovery.csv`) | Shorter waits, or longer gaps |
 | Common keyframes at 4 x size | N1, S8 | In calm times no client is labelled congested, with the 10 Mb/s client in the home too | Fewer large screens behind that link |
-| Calm part | N1 | No congestion; web transfers do not make label-long queues | Smaller or paced web transfers |
+| Calm part | N1 | No congestion. First night: 92 short ones, from the web transfers | Done: N1 and N2 without web transfers. Look again after their next run |
 | TCP recipe | S1, S4, S12 | S1 congests clearly. S4 and S12 may be short | More flows, one count for all TCP rows |
 | MANY recipe | S11 | Some congestion with fq_codel | Accept "rarely congested" as the result |
 | Several server processes | Q1 | Keyframes of all processes fall together; one clock | One process with a controller per client |

@@ -112,6 +112,7 @@ def test_the_planned_links_are_the_congested_ones(plans, name):
         assert len(e["expect"]) == len(set(e["expect"])), "a client has two congested links"
         assert e["expect"] == sorted(c for x in e["links"].values() for c in x)
     if name in ("N1", "N2", "N3"):
+        assert any(e["type"] == "salvo" for e in p.scenario["events"]) == (name == "N3"), "web transfers would congest N1 and N2"
         extra = Counter()
         for e in p.scenario["events"]:
             assert e["type"] != "flow"

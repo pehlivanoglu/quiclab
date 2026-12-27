@@ -197,7 +197,7 @@ def stories(seed: int) -> list[Net]:
 
 
 def quiet_evening(seed: int) -> Net:
-    """N1: the links move between 60 and 75 % load, never all together"""
+    """N1: the links move between 60 and 75 % load, never all together. Without web transfers: their bursts congest a link for a moment"""
     net = network("N1-quiet-evening", seed, T1)
     for i, x in enumerate(("core", *LEAVES)):
         for j, at in enumerate(range(15 + 4 * i, net.duration - 20, 30)):
@@ -207,7 +207,7 @@ def quiet_evening(seed: int) -> Net:
 
 
 def noisy_air(seed: int) -> Net:
-    """N2: jitter, loss and small steps of the rate, but no congestion"""
+    """N2: jitter, loss and small steps of the rate, but no congestion; without web transfers, as N1"""
     halves, copas = two(BBR, CUBIC), two(BBR, COPA)
     net = network("N2-noisy-air", seed, T3, cc={"home": copas["home"], "venue": halves["venue"], "office": copas["office"], "phones": (BBR,) * 3})
     net.access.update(dict.fromkeys(net.members["venue"], JITTER) | dict.fromkeys(net.members["home"] + net.members["office"], {"loss_pct": 0.5}))
@@ -290,6 +290,6 @@ def plans(seed: int, test: str = "") -> list[Plan]:
         return fixed(seed)
     n4 = bridge(seed, testbed=True)
     n4.info["role"] = "development"
-    out = [*map(finished, matched(seed)), *map(finished, stories(seed)), finished(quiet_evening(seed)), finished(noisy_air(seed)),
+    out = [*map(finished, matched(seed)), *map(finished, stories(seed)), finished(quiet_evening(seed), "steady"), finished(noisy_air(seed), "steady"),
            finished(route_change(seed)), n4, finished(planned_overload_pie(seed), "udp"), finished(rough_radio(seed))]
     return [p for p in out if seed <= REPEATS[p.name[0]]]

@@ -122,16 +122,23 @@ class Net:
         more = {"duration_s": seconds, "rate_mbps": rate} if kind == "bg" else {"bursts": [{"start_s": 0, "duration_s": seconds, "rate_mbps": rate}]}
         self.add(at, kind, id=name, route=link, process="poisson", flow_weights=[1.0] * UDP_FLOWS, seed=seed, **more)
 
-    def mixed(self, link: str) -> None:
-        """Calm background: paced on/off TCP, short web transfers, a little UDP"""
+    def mixed(self, link: str, web: bool = True) -> None:
+        """Calm background: paced on/off TCP, short web transfers, a little UDP. Without web the paced TCP has their share too"""
         total, rng = self.calm(link), random.Random(f"calm-{self.seed}-{link}")
-        n = min(PACED_MAX, max(1, round(TCP_SHARE * total / PACED_MBPS)))
+        tcp = TCP_SHARE if web else TCP_SHARE + WEB_SHARE
+        n = min(PACED_MAX, max(1, round(tcp * total / PACED_MBPS)))
         for i in range(n):
-            self.add(0, "bg", id=f"calm-{link}-tcp{i + 1}", route=link, duration_s=self.duration, rate_mbps=round(TCP_SHARE * total / n / TCP_WIRE, 3),
+            self.add(0, "bg", id=f"calm-{link}-tcp{i + 1}", route=link, duration_s=self.duration, rate_mbps=round(tcp * total / n / TCP_WIRE, 3),
                      process="tcp", cc="bbr" if i % 4 == 3 else "cubic", on_s=ON_S, off_s=OFF_S,
                      phase_s=round((i + rng.random()) * (ON_S + OFF_S) / n, 3))
+        if web:
+            self.web(link, WEB_SHARE * total, rng)
+        self.udp(0, "bg", link, f"calm-{link}-udp", (1 - TCP_SHARE - WEB_SHARE) * total, self.duration)
+
+    def web(self, link: str, mbps: float, rng: random.Random) -> None:
+        """Short TCP transfers at random moments, not paced; mbps on the wire"""
         seconds = self.duration - WEB_FROM_S
-        left, sizes = WEB_SHARE * total * 1e6 / 8 / TCP_WIRE * seconds, []
+        left, sizes = mbps * 1e6 / 8 / TCP_WIRE * seconds, []
         while left > 0:
             sizes.append(max(1, int(min(left, WEB_MAX_B, WEB_MEAN_B * (WEB_SHAPE - 1) / WEB_SHAPE * rng.paretovariate(WEB_SHAPE)))))
             left -= sizes[-1]
@@ -140,7 +147,6 @@ class Net:
         parts = math.ceil(len(flows) / WEB_FLOWS)
         for i in range(parts):
             self.add(WEB_FROM_S, "salvo", id=f"calm-{link}-web{i + 1 if i else ''}", route=link, duration_s=seconds, cc="cubic", flows=flows[i::parts])
-        self.udp(0, "bg", link, f"calm-{link}-udp", (1 - TCP_SHARE - WEB_SHARE) * total, self.duration)
 
     def overload(self, link: str, name: str, start: float, end: float, recipe: str) -> None:
         floor, per_flow = RECIPES[recipe]
@@ -176,11 +182,12 @@ class Net:
                             "expect": sorted(c for x in hit.values() for c in x), "links": hit})
 
     def plan(self, info: dict, background: str = "udp") -> Plan:
+        """background: udp; mixed = paced TCP, web transfers and UDP; steady = mixed without the web transfers"""
         for x in self.ends:
             if background == "udp":
                 self.udp(0, "bg", x, f"calm-{x}", self.calm(x), self.duration)
             else:
-                self.mixed(x)
+                self.mixed(x, web=background == "mixed")
         cc = {c: self.cc.get(c, "bbr3") for c in self.top}
         kinds = sorted(set(cc.values()))                 # one server process per controller, all with the same video
         server = {x: "pub" if len(kinds) == 1 else f"pub-{x}" for x in kinds}
