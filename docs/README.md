@@ -34,7 +34,7 @@ quiclab/
 ├── quiclab/         Python package (`python -m quiclab`): topology, scenario, running, recording; web/ = browser pages
 ├── qvideo/          C++ video sender, client and traffic generator (mvfst)
 ├── simulation/      ns-3 simulation; batch_guard.py keeps batches away from testbed runs
-├── experiments/     what we run: run.py starts every campaign, pilot.py, k8/ (last campaign, reference for the new one)
+├── experiments/     what we run: run.py starts every campaign; emulation.py and simulation.py = the scenarios, parts.py = what they share; pilot.py, audit.py; k8/ (last campaign)
 ├── evaluation/      what we compute from a recorded run: campaign.py evaluates a campaign, viewer/ shows it in the browser
 │   ├── truth/       who was congested, when, why and on which link; the ground truths of the baseline papers
 │   ├── detector/    GCC-based detector
@@ -149,6 +149,8 @@ python -m quiclab run -c configs/topologies/shared.yaml -s configs/scenarios/sha
 .venv/bin/python experiments/run.py start pilot --only p1,p9 --repeat 3
 .venv/bin/python experiments/run.py start pilot --campaign .runs/<campaign>    # go on with a stopped campaign
 .venv/bin/python experiments/run.py status --watch
+.venv/bin/python experiments/run.py start emulation --only Q1,S8 --background    # of the 26 scenarios; --repeat 10 for the campaign
+.venv/bin/python experiments/run.py start simulation --only SIM3 --background   # in the simulator; goes to .sim-runs/
 .venv/bin/python experiments/run.py stop [--now]                      # after the run that is on; --now: at once, that run is lost
 ```
 
@@ -161,7 +163,7 @@ Every recording is checked. A faulty one is moved to `<campaign>-failed_runs` an
 
 The evaluation writes `<campaign>/evaluation/` (`results.json` and CSV tables). It computes a run again only when its recording or the evaluation code has changed.
 
-**Score** in the viewer does the same as the first command. It refuses while runs are being recorded, and only one campaign is scored at a time. The viewer changes no recording and deletes nothing. It has three views: the results of a campaign, one run (labels, alarms, groups and charts on the same time axis), and runs beside each other. A row in a list of missed congestions or wrong groups opens the run at that moment. Every view and time window has its own address, so it can be copied. The page is based on the experiment inspector of Sextant (`evaluation/viewer/LICENSE-sextant`). Simulation runs cannot be read yet.
+**Score** in the viewer does the same as the first command. It refuses while runs are being recorded, and only one campaign is scored at a time. The viewer changes no recording and deletes nothing. It has three views: the results of a campaign, one run (labels, alarms, groups and charts on the same time axis), and runs beside each other. A row in a list of missed congestions or wrong groups opens the run at that moment. Every view and time window has its own address, so it can be copied. The page is based on the experiment inspector of Sextant (`evaluation/viewer/LICENSE-sextant`). For simulation runs: `--runs-dir .sim-runs`.
 
 What the pilot contains is described at the top of `experiments/pilot.py`.
 

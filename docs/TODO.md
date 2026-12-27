@@ -32,9 +32,8 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 - [ ] For the paper, on the final campaign: repeat the robustness table and the random-loss result (NOTES, "Insights for the paper")
 - [ ] New scenarios: leave every client enough calm time (more than 10 % of the run), otherwise its normal latency is measured too high and episodes are missed. Check `ambiguous_s` and `clear_s` in `truth/congestion-clients.csv` of the pilot runs. Too little: lower the loss or the bitrate
 - [ ] Hayes scenarios (`evaluation/baselines/hayes-2020/scenarios.py`): change them a little so that they have enough calm time too. In an old smoke run the clients were congested 86-93 % of the time. List every difference from the paper in [baselines](design/baselines.md)
-- [ ] New scenarios, settings approved by the user on 2026-12-26 but not in the code yet ([scenarios](design/scenarios.md)): keyframe 5 x a normal frame (now 4); RED 30 / 100 ms with a limit of 200 ms (now 15 / 45 ms, 150 ms; the drop probability 0.1 is in the code); ladder 0.8 / 2 / 5 Mb/s, 10 Mb/s on some large screens
-- [ ] Testbed: when a link rate changes, change the limit of its pfifo at the same moment so that it stays 150 ms (the simulator does it since 2026-12-26; needed by S8, S10 and N2)
-- [ ] Scenarios for the new campaign, starting from K8 (`experiments/k8/`), as a suite of `experiments/run.py`. Remove K8 when the new campaign works. Worth taking over: a bad recording (`quiclab/recording.py`) is moved out and recorded once more, and three bad ones in a row stop the campaign.
+- [ ] Pilot of the 26 scenarios: the checks of [scenarios](design/scenarios.md), section 11, and the open decisions of section 10. The suite is written (`experiments/emulation.py`, suite `emulation`, 2026-12-26); it waits for the user's bitrate adaptation
+- [ ] Remove K8 (`experiments/k8/`) when the new campaign works
 
 ## 2. Before the first campaign
 
@@ -62,9 +61,8 @@ The rule stays as it is (`design/ground-truth.md`, section 6). It is a good esti
 ## 3. Detector and baselines
 
 - [ ] GCC-based detector (`evaluation/detector/gcc.py`): uses every packet since 2026-12-25. Compare the false alarms with the pilot on the next runs. The old rules that hold an alarm are on `grouping-v2` (`analysis/scripts/persistence`).
-- [ ] User decides: unit of the variability and the distance limit in Hayes's clustering. The paper gives neither ([baselines](design/baselines.md)).
 - [ ] Controlled pairs, same path: Copa with and without jitter; synchronised and shifted keyframes
-- [ ] User decides: Copa limits itself on jitter paths. Keep mvfst's default or try `copaUseRttStanding`?
+- [ ] Copa: the user wants both settings tested (2026-12-26), mvfst's default and `copaUseRttStanding`. Suite `copa`: 4 runs of 80 s, with and without jitter, everything else the same. The user starts it; then choose one for the campaign (server option `copa_rtt_standing`)
 - [ ] Run the baselines on the new recordings
 - [ ] User runs the Hayes and FlowBot scenarios again: their sender limit went from 1 s to 500 ms
 
@@ -82,13 +80,13 @@ The plan is in [scenarios](design/scenarios.md), section 6. The order below is t
 
 **Plans and evaluation**
 
-- [ ] 6. Generator for SIM1 to SIM6 as a suite of `experiments/run.py`, with a test of the group sizes, the capacities and the rule of one congested link per client
-- [ ] 7. The campaign evaluation and the viewer (`evaluation/campaign.py`, `evaluation/viewer/`) read simulation runs from `.sim-runs/` (user, 2026-12-26). Add the results by group size and B-cubed
-- [ ] 8. Memory of the truth and the cause rule with 1000 clients. An older tool that loaded the whole router trace needed about 30 GB at that size (estimate). Read it in parts if needed
+- [x] 6. Generator for SIM1 to SIM6: suite `simulation` (`experiments/simulation.py`); `run.py` starts the simulator itself, runs go to `.sim-runs/`. N4 of the suite `emulation` is the same plan as SIM1 (2026-12-26). Tests: `tests/unit/test_simulation_suite.py`
+- [x] 7. The evaluation and the viewer read simulation runs (`--runs-dir .sim-runs`), also with more than 254 nodes; results by group size and B-cubed. `run.py` evaluates a simulation campaign and writes `disconnects.md` (2026-12-26)
+- [x] 8. Memory and time with 1000 clients: about 0.1 MB per client and second, so about 20 GB for SIM4 or SIM5; the evaluation starts only as many runs at once as fit. DCW filters every client once instead of once per pair: 340 s to about 5 s with 100 clients, same answer. Measured on SIM2 (2 min) and on 36 s of SIM4 (6 min). Not measured: a whole run with 1000 clients
 
 **Runs** (the user starts them)
 
-- [ ] 9. Timing run: SIM3 once, then SIM4 once. Check time, memory and disk
+- [ ] 9. Timing run: SIM3 once, then SIM4 once. Check time, memory and disk. Look at the **short congestions at keyframes in calm times**: with keyframes of 4 x SIM2 had 111 outside its events (17 clients, median 0.4 s; with 5 x 277 at 27 clients, all right after a keyframe). SIM1 had none with 5 x. Decide before the campaign
 - [ ] 10. Bridge: SIM1 against N4 in the testbed. Tolerance fixed beforehand. Look at BBRv3's phases: on a calm network picoquic is in probe_bw for 98 % of the ACKs, mvfst in startup for 98 %
 - [ ] 11. The rest. 10,000 clients last, and only if still wanted
 

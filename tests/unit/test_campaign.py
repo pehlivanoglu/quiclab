@@ -147,6 +147,39 @@ def test_one_campaign_at_a_time(tmp_path, pretend):
     assert Q.running() == "" and pretend.calls == []
 
 
+def test_a_simulation_that_breaks_off_leaves_no_run(tmp_path, monkeypatch):
+    """its `end` event is there from the beginning"""
+    ends = []
+
+    class Child:
+        def __init__(self, argv, cwd):
+            part = Path(argv[argv.index("simulation/quic/qrun.py") + 2])
+            part.mkdir()
+            (part / "events.csv").write_text("event\nend,\n")
+
+        def wait(self):
+            what = script.pop(0) if script else 0
+            if what == "ctrl-c":
+                raise KeyboardInterrupt
+            return what
+
+        def terminate(self):
+            ends.append("stopped")
+    monkeypatch.setattr(Q, "subprocess", SimpleNamespace(Popen=Child))
+    monkeypatch.setattr(Q, "code_version", dict)
+    from evaluation.truth import congestion
+    monkeypatch.setattr(congestion, "write", lambda run: None)
+    for x in ("t", "s"):
+        (tmp_path / x).write_text(x)
+    script, run = [1, "ctrl-c"], tmp_path / "c" / "x"
+    args = (tmp_path / "c", "x", tmp_path / "t", tmp_path / "s", 1)
+    assert not Q.simulate_once(*args) and not run.exists() and not ends
+    with pytest.raises(KeyboardInterrupt):
+        Q.simulate_once(*args)
+    assert ends == ["stopped"] and not run.exists()
+    assert Q.simulate_once(*args) and Q.run_finished(run) and (run / "code.json").exists()
+
+
 @pytest.mark.parametrize("name", ["pilot", "hayes-2020", "hayes-2020-smoke"])
 def test_the_plans_of_a_suite_are_valid(tmp_path, name):
     plans = runner.select(name, 2, 1, None)
@@ -162,3 +195,8 @@ def test_only_picks_runs_and_refuses_typos():
     assert [p.name for p in runner.select("pilot", 1, 3, "p1,p8")] == ["p1-bbr2-pfifo-r3", "p8-cubic-red-r3"]
     with pytest.raises(Q.CampaignError, match="p77"):
         runner.select("pilot", 1, 1, "p1,p77")
+
+
+def test_the_short_name_of_a_scenario_means_that_one():
+    assert [p.name for p in runner.select("emulation", 1, 1, "S1,N4")] == ["S1-evening-peering-peak-r1", "N4-planned-overload-pfifo-r1"]
+    assert len(runner.select("emulation", 1, 1, "busy-region")) == 8

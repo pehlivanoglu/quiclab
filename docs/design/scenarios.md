@@ -1,6 +1,6 @@
 # Scenarios of the new campaign
 
-> **Status, 26 December 2026.** Approved by the user: the sources (section 12), the ladder with 10 Mb/s on some large screens, keyframes of 5 x a normal frame, RED at 30 / 100 ms, the topologies with the 10 Mb/s clients (section 3), the emulation scenarios (section 5), and the simulation (section 6). No scenario code exists yet.
+> **Status, 26 December 2026.** Approved by the user: the sources (section 12), the ladder with 10 Mb/s on some large screens, keyframes of 4 x a normal frame (first 5 x, changed by the user the same day), RED at 30 / 100 ms, the topologies with the 10 Mb/s clients (section 3), the emulation scenarios (section 5), and the simulation (section 6). The code is in `experiments/emulation.py` and `experiments/simulation.py`, with the common parts in `experiments/parts.py`; `tests/unit/test_emulation_suite.py` and `test_simulation_suite.py` check it against this page.
 
 
 **Use 26 emulation configurations and 6 simulation scenarios.** The 26 are 8 matched runs around one base story, 12 further stories, 5 controls with a known answer and 1 separate robustness case. With 10 repetitions for the matched runs and 5 for the rest, this is **170 runs and about 12.9 testbed hours** (run length plus an assumed 1.5 minutes of overhead). Small named scenario lists are normal in this field: the IETF test document for interactive media has eight basic cases ([RFC 8867](https://www.rfc-editor.org/rfc/rfc8867.txt)), and its wireless companion groups correlated factors into categories instead of testing each one alone ([RFC 8869](https://www.rfc-editor.org/rfc/rfc8869.txt)). Stories show that a method works under realistic conditions, but they do not show which factor caused a result. That is why the queue, the keyframe timing and the controller are also tested in matched sets. The largest open risk is bitrate adaptation: when the video backs off, congestion can end by itself, above all behind CoDel, PIE, RED and fq_codel. A short pilot must settle this before the campaign. No design guarantees acceptance; this one answers the objections we could find in published critiques.
@@ -52,7 +52,6 @@ Compared with the old design, K8 ([experiment matrix](experiment-matrix.md)). K8
 | Jitter | Two of five profiles, every controller | S10 and N2, 5 ms. Never with Copa outside R1 |
 | Different queues in one run | Its own queue level, "mix" | Only in S9, where each place has its own queue |
 | RED | 15 / 45 ms, drop probability 0.02, limit 150 ms | 30 / 100 ms, 0.1, limit 200 ms |
-| Keyframe size | 4 x a normal frame | 5 x |
 | Run length | 600 s | 180-220 s |
 | Repetitions | 2 seeds | 10 for the matched sets, 5 for the rest |
 
@@ -122,7 +121,7 @@ Phones get one queue each because base stations keep separate buffers per user (
 | Ladder | 0.8 / 2 / 5 Mb/s, plus 10 Mb/s on some large screens | The first three are the live example in the [MoQ track-switching draft](https://wilaw.github.io/dts4moq/snk-usecases/draft-wilaw-moq-dts4moq.txt) (an individual draft). 10 Mb/s is what [YouTube Live](https://support.google.com/youtube/answer/2853702?hl=en) recommends for 1080p30 with AV1 or H.265 (14 with H.264). That is the rate a broadcaster **uploads**, not what a viewer receives |
 | Highest quality per client | T1, every leaf: 5, 5, 2, 2. T2, every port: 10, 10, 5, 5, 2, 2, 2, 2. T3: H 10, 5, 2, 2; V 5, 5, 5, 2, 2, 2; O 5, 2, 2; phones 5, 2, 2 | [A]: large and small screens. No 10 Mb/s in T1: one client would take a fifth of a leaf, and the matched sets stay simple |
 | Frames | 30 fps, one keyframe per second | Owner. AWS allows 1 s for lower latency ([AWS IVS](https://docs.aws.amazon.com/ivs/latest/LowLatencyUserGuide/streaming-config.html)) |
-| Keyframe size | 5 x a normal frame (today the code uses 4) | Measured: mostly 5-10 x ([PDStream](https://arxiv.org/pdf/2502.04691)) |
+| Keyframe size | 4 x a normal frame, in the testbed and the simulator | Owner. Smaller than the measured 5-10 x ([PDStream](https://arxiv.org/pdf/2502.04691)); state it in the paper |
 | Keyframe moment | Same for all clients; K1 shifts them | Viewers of one stream share one encoder output. This is an inference, not a measurement |
 | Sender wait | At most 500 ms | Owner |
 | Controllers, default mix | 8 BBR, 4 CUBIC, 4 Copa. In T1 and T2 every four clients are BBR, BBR, CUBIC, Copa. In T3: H 2/1/1, V 3/2/1, O 1/1/1, phones BBR, BBR, Copa | BBR-heavy because a 2023 classifier study found BBR at Twitch and YouTube, live included ([thesis, ch. 6](https://www.comp.nus.edu.sg/~bleong/publications/phd-ayush.pdf)). Copa is documented for one service's live **upload** only ([Meta](https://engineering.fb.com/2019/11/17/video-engineering/copa/)) |
@@ -175,7 +174,7 @@ The 110 % level is close to the 1.1-1.2 used in the nearest earlier work ([FlowB
 | Office, 25 | 9.5 / 2.5 | 38 % | 5.5 | 19.4 | 138 % |
 | Phone, 12 | 5.3 or 2.1 / 0.8 | 44 or 18 % | 2.0 or 5.1 | none, the rate falls | - |
 
-**Common keyframes fill the queue even in calm times.** If all clients behind a link get their top-quality keyframe at once and nothing is paced, the burst alone needs 41 ms on a T1 leaf, 28 ms on a T2 port (56 ms at 100 Mb/s), and 53-62 ms on the T3 links. This is an upper bound, because senders pace. The pilot must check it (section 11).
+**Common keyframes fill the queue even in calm times.** If all clients behind a link get their top-quality keyframe at once and nothing is paced, the burst alone needs 34 ms on a T1 leaf, 23 ms on a T2 port (46 ms at 100 Mb/s), and 44-51 ms on the T3 links. This is an upper bound, because senders pace. The pilot must check it (section 11).
 
 A share of 15-20 % is close to a normal day, since live streaming is 14 % of fixed downstream traffic ([Sandvine 2024](https://www.sandvine.com/hubfs/Sandvine_Redesign_2019/Downloads/2024/GIPR/GIPR%202024.pdf)). The shares of 29-44 % are assumptions for a big event.
 
@@ -286,6 +285,8 @@ Numbers in braces are group sizes. "Region" is an upper link, "leaf" a lower one
 
 In slot D of SIM2 to SIM5 a whole region and single leaves of **other** regions are congested together. So the groups come from different levels, and no client has two congested links on its path. A private line is congested by lowering its rate to 0.7 Mb/s, as for the phones in T3.
 
+In slot C the links start 0, 2 or 4 s after the slot, in turn, and stop together, as in the emulation. The private lines all fall at the start of their slot. The plans are in `experiments/simulation.py`.
+
 SIM2 to SIM4 keep the same shape, number of groups and share of clients. Only the size changes, so the curve shows the effect of scale alone.
 
 Leaf sizes: city R1 2, 4, 8, 12, 22 and R2 3, 6, 10, 15, 18 (x 1, 3, 10). SIM5: R1 2, 4, 8, 12, 20, 34; R2 2, 3, 5, 9, 14, 22, 33, 52; R3 3, 4, 6, 8, 12, 17, 24, 32, 42, 52; R4 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 48, 55; R5 2, 4, 6, 8, 11, 14, 18, 22, 27, 32, 37, 42, 46, 51. All sizes are assumptions **[A]**. A script checked the sums, the groups and the rule of one congested link per client; even with 9 s added to every event, each client of SIM2 to SIM6 is calm for at least 62 % of the run (48 % for the 20 private lines of SIM6 that also suffer in slot D).
@@ -304,7 +305,9 @@ A small error grows. With a 1 % false-pair rate and all true pairs found, pair p
 
 ### Cost, a first estimate
 
-Scaled linearly from an earlier 300-client run: about 7 minutes for a 300-client run and 25 minutes for a 1000-client run, so about 11 hours for all 60 runs one after another, and about 60 GB. The estimate ignores the larger background, so a timing run must confirm it.
+First measurements on 26 December 2026, with the video at a fixed bitrate: SIM1 took 47 s and 0.17 GB, SIM2 4 minutes and 1 GB. SIM4 cut to 10 s took 4.4 minutes, so a full run needs an hour or more. Scaled up, all 60 runs one after another need about 25 to 30 hours and 250 GB, more than the first estimate of 11 hours and 60 GB. The timing run (SIM3, then SIM4) must confirm it.
+
+**Calm keyframes can already count as congestion.** In SIM2 with keyframes of 5 x, 27 of 100 clients had 277 short congestions outside the planned events, median 0.4 s, each right after a keyframe. In the two calm stretches checked (5-20 s and 70-83 s) packets waited at most 37 ms on a region link, without a drop, yet keyframes needed 60-160 ms. So most of that time was spent at the sender, which sends the large keyframe at a limited rate. The number rose late in the run (102 of the 277 after 160 s). The same run with keyframes of 4 x had 111, at 17 clients: fewer, but not gone. SIM1 had none. This must be settled before the campaign (section 11).
 
 ## 7. Coverage: what appears with what
 
@@ -396,7 +399,7 @@ Q1-Q5, S4, S10, S12 and S6 are held-out scenarios, so the pilot may only change 
 | **Copa behind CoDel, PIE and RED** | Same runs | Copa clients are calm outside events and are not starved. We found no good source for this | Keep Copa and report it, or move Copa with that queue to robustness |
 | CUBIC with RED | Q5 | Calm between events. In the old pilot, with 15 / 45 ms, an 8 Mb/s client was congested for 66 of 92 s **[own]** | Ask the user: other RED values, or CUBIC with RED only in robustness |
 | Return to top quality | Q1, S1 | Clients climb back within the 17 s gap | Add the up-probe or lengthen the gaps |
-| Common keyframes at 5 x size | N1, S8 | In calm times no client is labelled congested, with the 10 Mb/s client in the home too | Fewer large screens behind that link |
+| Common keyframes at 4 x size | N1, S8 | In calm times no client is labelled congested, with the 10 Mb/s client in the home too | Fewer large screens behind that link |
 | Calm part | N1 | No congestion; web transfers do not make label-long queues | Smaller or paced web transfers |
 | TCP recipe | S1, S4, S12 | S1 congests clearly. S4 and S12 may be short | More flows, one count for all TCP rows |
 | MANY recipe | S11 | Some congestion with fq_codel | Accept "rarely congested" as the result |

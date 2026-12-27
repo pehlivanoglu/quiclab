@@ -34,7 +34,7 @@ def simulate(tmp: Path, name: str, aqm="pfifo", burst=0.0, fall=None, own_link=F
     """30 s; overload by cross traffic of `burst` Mb/s or a fall to `fall` Mb/s from 10 to 18 s"""
     cl, mbps = [f"c{i}" for i in range(clients)], MBPS * clients / 3
     metrics = {"queue_metrics": {"enabled": True, "queue_interval_ms": 5}}
-    topo = {"publishers": {"p": {"cc_algo": "bbr3", "ip_ratio": 5}}, "routers": {"r0": metrics, "r1": metrics},
+    topo = {"publishers": {"p": {"cc_algo": "bbr3", "ip_ratio": 4}}, "routers": {"r0": metrics, "r1": metrics},
             "subscribers": {c: {"connects_to": "p", "rate_kbps": 2500} for c in cl},
             "links": [{"from": a, "to": b} for a, b in [("p", "r0"), ("r0", "r1"), ("t", "r0"), ("r1", "u")] + [("r1", c) for c in cl]],
             "traffic": {"senders": [{"id": "t"}], "receivers": [{"id": "u"}], "routes": {"x": {"path": ["t", "r0", "r1", "u"]}}}}
@@ -90,7 +90,9 @@ def test_frames_arrive_or_are_cancelled(tmp_path, name):
         assert drops.age_us.gt(500_000).all()                          # nothing is given up before the limit
         assert drops.age_us[drops.sent == 0].le(505_100).all()         # no byte left: cancelled at the next check
         cancelled += len(drops)
-        lost_or_late = pd.read_csv(run / "clients" / f"{sid}-playback.csv").skipped_frames.iloc[-1]
+        play = pd.read_csv(run / "clients" / f"{sid}-playback.csv").iloc[-1]
+        assert play.frames == len(got)                                 # a last sample when the client stops
+        lost_or_late = play.skipped_frames
         assert abs(lost_or_late - len(drops)) <= 0.05 * len(drops) + 3
     assert cancelled > 0
 
@@ -114,3 +116,28 @@ def test_the_record_files_have_the_testbeds_columns(tmp_path):
     assert len(files) == 11
     for f in files:
         assert f.open().readline().strip() + "\\n" in joined, f.name
+
+
+def test_a_campaign_of_the_simulator(tmp_path, monkeypatch):
+    """experiments/simulation.py through the one runner: a sound recording, and the planned clients are congested"""
+    monkeypatch.syspath_prepend(str(QUICLAB))
+    from experiments import simulation as S
+    from quiclab import campaign as Q
+    monkeypatch.setattr(Q, "LOCK", tmp_path / "lock")
+    net = S.Net("small", 1, (), {"A": (15, 21)}, 34)
+    net.region("r1", "r0", (2, 4))
+    net.slot("A", ("r1-4",))
+    plan = net.plan({"scenario": "small"})
+    plan.info["seed"] = 1
+    assert Q.Campaign(tmp_path / "c", [plan]).run() == 0
+    run = tmp_path / "c" / "small"
+    assert (run / "code.json").exists() and not list((run / "router-trace").glob("*-packets.csv"))
+    hit = pd.read_csv(run / "truth" / "congestion.csv")
+    assert set(hit.client_id[hit.t_onset.between(15, 25)]) == set(plan.expect[0]["expect"])
+    # going on with the campaign does not make it again, and the evaluation reads it like a testbed run
+    made = (run / "events.csv").stat().st_mtime_ns
+    assert Q.Campaign(tmp_path / "c", [plan]).run() == 0 and (run / "events.csv").stat().st_mtime_ns == made
+    from evaluation import campaign as E
+    data = E.evaluate(tmp_path / "c", 1, say=lambda x: None)
+    assert [h["status"] for h in data["health"]] == ["sound"] and data["events"][0]["missing"] == data["events"][0]["unexpected"] == ""
+    assert {"hayes", "flowmate", "dcw-oracle"} <= {r["method"] for r in data["grouping"]} and {r["size"] for r in data["grouping_sizes"]} == {"2-5"}

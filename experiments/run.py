@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run experiments on the testbed. The one command for every campaign.
+"""Run experiments, on the testbed or in the simulator. The one command for every campaign.
 
     .venv/bin/python experiments/run.py list                          # the suites, and the campaigns on disk
     .venv/bin/python experiments/run.py plan pilot                    # check the plans and show them; runs nothing
@@ -11,7 +11,8 @@
 
 A suite is a file with `plans(seed) -> list[Plan]` (quiclab/campaign.py): it says which runs there are, nothing else. Add it
 to SUITES. The runs are called <name>-r<seed> (0.5 is written 0p5); --repeat 3 makes all runs with seed 1, then all with 2, then all with 3.
-At the end the campaign is evaluated (evaluation/campaign.py) unless --no-evaluate is given.
+A suite of the simulator says so in its plans (Plan.simulator); its campaigns are in .sim-runs/, all others in .runs/.
+At the end a campaign of the testbed is evaluated (evaluation/campaign.py) unless --no-evaluate is given.
 """
 from __future__ import annotations
 
@@ -41,8 +42,11 @@ SUITES = {
     "hayes-2020": ("evaluation/baselines/hayes-2020/scenarios.py", {}, "the testbed cases of Hayes et al. 2020: 6 runs of 400 s"),
     "hayes-2020-smoke": ("evaluation/baselines/hayes-2020/scenarios.py", {"smoke": True}, "the same for 40 s, a wiring check"),
     "flowbot-2023": ("evaluation/baselines/flowbot-2023/mininet.py", {}, "the scenarios of FlowBot that fit the testbed"),
+    "simulation": ("experiments/simulation.py", {}, "SIM1 to SIM6 in the simulator, 16 to 1000 clients; --repeat 10 for all 60 runs"),
+    "emulation": ("experiments/emulation.py", {}, "the 26 scenarios on the testbed; --repeat 10 for all 170 runs. N4 is the plan of SIM1"),
+    "copa": ("experiments/emulation.py", {"test": "copa"}, "Copa with and without copaUseRttStanding, with and without jitter: 4 runs of 80 s"),
 }
-RUNS = ROOT / ".runs"
+RUNS, SIM_RUNS = ROOT / ".runs", ROOT / ".sim-runs"
 
 
 def suite(name: str):
@@ -62,10 +66,13 @@ def select(name: str, repeat: int, first_seed: int, only: str | None) -> list[Q.
     for seed in range(first_seed, first_seed + repeat):
         out += [replace(p, name=f"{p.name.replace('.', 'p')}-r{seed}", info={**p.info, "suite": name, "seed": seed}) for p in make(seed)]
     if only:
-        parts = [x for x in only.split(",") if x]
-        if unknown := [x for x in parts if not any(x in p.name for p in out)]:
+        parts, short = [x for x in only.split(",") if x], {p.name.split("-")[0] for p in out}
+
+        def fits(p, x):
+            return p.name.split("-")[0] == x if x in short else x in p.name            # S1 is not S10
+        if unknown := [x for x in parts if not any(fits(p, x) for p in out)]:
             raise Q.CampaignError(f"no run of {name} has {', '.join(unknown)} in its name")
-        out = [p for p in out if any(x in p.name for x in parts)]
+        out = [p for p in out if any(fits(p, x) for x in parts)]
     return out
 
 
@@ -77,7 +84,7 @@ def show(plans: list[Q.Plan]) -> None:
 
 
 def campaigns() -> list[Path]:
-    return sorted((d for d in RUNS.glob("*") if (d / "status.json").exists()), key=lambda d: (d / "status.json").stat().st_mtime)
+    return sorted((d for root in (RUNS, SIM_RUNS) for d in root.glob("*") if (d / "status.json").exists()), key=lambda d: (d / "status.json").stat().st_mtime)
 
 
 def the_campaign(given: Path | None) -> Path:
@@ -111,7 +118,8 @@ def status_text(folder: Path) -> str:
 
 def start(a) -> int:
     plans = select(a.suite, a.repeat, a.seed, a.only)
-    folder = (a.campaign or RUNS / f"{time.strftime('%Y-%m-%d_%H%M')}_{a.suite}").resolve()
+    home = RUNS if plans[0].simulator is None else SIM_RUNS
+    folder = (a.campaign or home / f"{time.strftime('%Y-%m-%d_%H%M')}_{a.suite}").resolve()
     old = Q.read_status(folder).get("suite")
     if old and old != a.suite:
         raise Q.CampaignError(f"{folder} belongs to the suite {old}")
@@ -136,6 +144,9 @@ def start(a) -> int:
         print(f"started in the background: {folder}\n  .venv/bin/python experiments/run.py status --watch\n  .venv/bin/python experiments/run.py stop")
         return 0
     code = Q.Campaign(folder, plans, a.suite).run(a.max_runs)
+    if home == SIM_RUNS and (runs := [str(folder / p.name) for p in plans if run_finished(folder / p.name)]):
+        # every report on simulator runs has this table (user, 2026-11-20): a lost client is reported, it is no fault
+        subprocess.run([sys.executable, "simulation/simlab/disconnects.py", *runs, "--md", str(folder / "disconnects.md")], cwd=ROOT)
     if code in (0, 1) and not a.no_evaluate:
         print("evaluating the campaign", flush=True)
         if subprocess.run([sys.executable, "-m", "evaluation.campaign", str(folder)], cwd=ROOT).returncode:
@@ -174,11 +185,11 @@ def main(argv: list[str] | None = None) -> int:
     for name, what in (("plan", "check and show the plans, run nothing"), ("start", "start a campaign or go on with it")):
         p = sub.add_parser(name, help=what)
         p.add_argument("suite", choices=SUITES)
-        p.add_argument("--only", help="parts of run names, with commas")
+        p.add_argument("--only", help="names of scenarios (S1) or parts of run names, with commas")
         p.add_argument("--repeat", type=int, default=1, help="how many seeds")
         p.add_argument("--seed", type=int, default=1, help="the first seed")
         if name == "start":
-            p.add_argument("--campaign", type=Path, help="folder; default .runs/<date>_<suite>")
+            p.add_argument("--campaign", type=Path, help="folder; default .runs/<date>_<suite> (.sim-runs/ for the simulator)")
             p.add_argument("--max-runs", type=int, help="stop after this many")
             p.add_argument("--background", action="store_true")
             p.add_argument("--no-evaluate", action="store_true")

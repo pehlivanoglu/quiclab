@@ -61,6 +61,7 @@ Rule 2 is applied to the whole part, not to each frame, since a check on the pil
 | `exact` (main) | share of the true groups given exactly |
 | `ari` | adjusted Rand index: 1 = right, 0 = as good as chance. Only with several congested links; with one it is 0 or 1 whatever the size of the mistake |
 | `fb_p`, `fb_r`, `fb_f1` | FlowBot (Song et al. 2023, eq. 2-3). `fbx_*`: without the clients the method left alone |
+| `bc_p`, `bc_r`, `bc_f1` | B-cubed (Bagga and Baldwin 1998): precision and recall of each client's group, mean over the clients. Beside the others for large groups, which rule pair measures |
 | `groups_ratio` | groups given / true groups: above 1 = split too much |
 | `found`, `delay_s` | share of the true groups found, and how long after the group appeared |
 | `answers` | the same delay counted in answers of the method: 1 = its first answer after the group appeared, 0 = an older answer was right already |
@@ -70,6 +71,6 @@ A group is found when the method has it right for 1 s without a break, or until 
 
 Beside every method: all in one group, all alone, and random groups of the true sizes (mean of 20 draws).
 
-Files: `moments.csv` (every stretch with the same truth and answer, with the number of the answer), `groups.csv` (every true group), `runs.csv`, `summary.csv`.
+Files: `moments.csv` (every stretch with the same truth and answer, with the number of the answer), `groups.csv` (every true group), `runs.csv`, `sizes.csv` (the true groups by number of clients: 2-5, 6-20, 21-60, more than 60; a group has the size of its largest moment), `summary.csv`.
 
 **Not done yet:** fq_codel needs its own rule (`TODO.md`); the second question (rule 6) has no measure yet.

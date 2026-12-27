@@ -114,7 +114,8 @@ def plan(run: Run, seed: int) -> tuple[dict, dict, list[dict]]:
              *({"from": router[c], "to": c, "forward": access(c), "reverse": access(c)} for c in rate)]
     egress = {"r0": {"r1": CORE}, "r1": {"ra": LEAF_A, "rb": LEAF_B}, "ra": {"r2": ACCESS}}
     routers = {r: {"aqm": "pfifo", "egress": {n: queue(run, c) for n, c in e.items()}} for r, e in egress.items()}
-    routers["ra"]["egress"]["r2"] = queue(run, DROP_TO)      # a limit is in packets: 150 ms at 40 Mb/s would be 1.5 s after the drop
+    if run.aqm != "pfifo":                                   # a pfifo's limit follows the rate, the others keep theirs
+        routers["ra"]["egress"]["r2"] = queue(run, DROP_TO)
 
     def burst(at: float, eid: str, route: str, clients, capacity: float, load: float, seconds: float) -> dict:
         rate = cross(clients, capacity, load)

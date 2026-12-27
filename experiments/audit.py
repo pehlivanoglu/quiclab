@@ -146,7 +146,7 @@ class Tree:
                  *({"from": f"tx-{x}", "to": a, "forward": {"delay_ms": CROSS_RTT_MS[x] / 2}} for x, (a, _) in ends.items()),
                  *({"from": b, "to": f"rx-{x}", "reverse": {"delay_ms": CROSS_RTT_MS[x] / 2}} for x, (_, b) in ends.items()),
                  *({"from": self.router(c), "to": c, "forward": access(c), "reverse": access(c)} for c in self.rate)]
-        egress: dict[str, dict] = {"r0": {}, "r1": {}, "ra": {"r2": self.queue(DROP_TO)}}        # sized for the slow rate, as in the pilot
+        egress: dict[str, dict] = {"r0": {}, "r1": {}, "ra": {"r2": self.queue(ACCESS if self.run.aqm == "pfifo" else DROP_TO)}}      # as in the pilot
         for x, (a, b) in ends.items():
             egress[a][b] = self.queue(self.mbps[x])
         scenario = {"duration_s": seconds, "links": links, "routers": {r: {"aqm": "pfifo", "egress": e} for r, e in egress.items()},

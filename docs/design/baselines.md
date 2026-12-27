@@ -204,6 +204,7 @@ Known behaviour kept as is:
 - `classify()` needs a `label` column for DCW (it reads `tmp_df` only when present).
 - DCW's threshold comes from `model_th` (fallback 0.5; FlowBot's evaluation
   pipeline passes 0.2 unless configured; the paper uses 0.8, our default).
+- DCW filters the delays of every client once per window instead of once per pair of clients; the answers are the same (`test_sbd_baselines.py` keeps the original).
 - Written for pandas 1.5: needs pandas < 3 (pandas 3 drops grouping columns in
   `groupby().apply`); pandas 2.2 prints FutureWarnings.
 
@@ -227,7 +228,7 @@ Call these rows "as reimplemented in FlowBot's code". `sbdfix.py` holds the corr
 
 - RFC 8382: sections 3.2, 3.3 and 4.1-4.2 are followed. The RFC gives no value for the loss limit p_l; we use 0.05.
 - Hayes: fixed on 2026-12-25: clustering now starts after M intervals (10.5 s), as in the paper. It started at time 0, on immature statistics, and could put separate bottlenecks into one group that never split again.
-- Hayes: the steps of Algorithm 2 are followed. Two things are not in the paper, so an exact copy is not possible: the distance at which a flow is "too distant" (we use FlowBot's 0.6), and the unit of the variability. We use seconds, as FlowBot's code does; the variability then counts for almost nothing in the distance, and groups come from skewness, oscillation and loss.
+- Hayes: the steps of Algorithm 2 are followed. Two things are not in the paper, so an exact copy is not possible: the distance at which a flow is "too distant" (we use FlowBot's 0.6), and the unit of the variability. We use seconds, as FlowBot's code does (the user decided on 2026-12-26 to keep FlowBot's setup for both); the variability then counts for almost nothing in the distance, and groups come from skewness, oscillation and loss.
 
 **FlowBot, released model against the paper:**
 
