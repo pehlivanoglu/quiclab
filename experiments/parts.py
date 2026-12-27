@@ -5,7 +5,7 @@ traffic, clients, and the events that congest a link. Used by experiments/emulat
                                                                    -   has the client's delay, jitter and loss, and no rate
 Load of a link: calm = background + video at top quality = 60 % of the capacity. In an event, traffic is added until background +
 video at the LOWEST quality (the floor load) reaches 110 or 120 %, so that the link stays congested when every client has lowered its bitrate.
-Until clients adapt their bitrate, each one gets its top quality all the time and the events are heavier than that.
+Every client adapts its bitrate (docs/design/abr.md) and starts at its top quality. With fixed quality (Net.abr) the events are heavier than that.
 """
 from __future__ import annotations
 
@@ -20,16 +20,17 @@ NEAR_MS, FAR_MS = (8, 15, 25, 40), (40, 60, 80, 100)     # one way
 CROSS_RTT_MS = (20, 30, 40, 50)                          # of the background traffic
 VIDEO_WIRE, UDP_WIRE, TCP_WIRE = 1.05, 1.035, 1514 / 1448     # bytes on the wire per payload byte
 CALM = 0.6
-SLOTS = {"A": (20, 30), "B": (50, 65), "C": (85, 120), "D": (140, 155)}
+SLOT_S = {"A": 10, "B": 15, "C": 35, "D": 15}            # the slots of a round and how long they are; congestions are planned in slots
+ROUNDS, FIRST_S, GAP_S = 3, 20, 25                       # rounds of a run, its first slot, and at least so long between two slots
 MOVE_S = 3                                               # each repetition starts every slot 0-3 s later
 STAGGER_S = (0, 2, 4)                                    # slot C: the links start one after another and stop together
-DURATION = 180
 UDP_FLOWS = 10                                           # UDP flows of one source
 AQMS = ("pfifo", "codel", "fq_codel", "pie", "red")
 # Calm background "mixed": shares of paced on/off TCP, short web transfers and steady UDP
 TCP_SHARE, WEB_SHARE = 0.80, 0.15
 ON_S = OFF_S = 2.0
 PACED_MBPS, PACED_MAX = 2.5, 12                          # size of one paced TCP flow, and at most so many per link
+WEB_FLOWS = 2000                                         # at most so many transfers in one process
 WEB_FROM_S, WEB_MEAN_B, WEB_SHAPE, WEB_MAX_B = 15, 500e3, 1.5, 3e6     # Pareto sizes, cut at 3 MB
 # Events: (floor load reached with UDP, Mb/s of capacity per greedy TCP flow); 0 = none of it
 RECIPES = {"UDP120": (1.2, 0), "MIX": (1.1, 12), "TCP": (0, 3), "MANY": (0, 0.6)}
@@ -56,6 +57,21 @@ def wire(kbps) -> float:
     return sum(kbps) / 1000 * VIDEO_WIRE
 
 
+def timeline(rounds: int = ROUNDS, lengths: dict[str, float] | None = None, first: float = FIRST_S) -> dict[str, tuple[float, float]]:
+    """A1, B1, ... then A2, B2, ...: name -> (start, end), before the moves of the repetition"""
+    out, at = {}, first
+    for n in range(1, rounds + 1):
+        for x, seconds in (lengths or SLOT_S).items():
+            out[f"{x}{n}"] = (at, at + seconds)
+            at += seconds + GAP_S + MOVE_S
+    return out
+
+
+def turned(links: tuple[str, ...], among: tuple[str, ...], n: int) -> tuple[str, ...]:
+    """The links of round n: each moved n - 1 places on in `among`, so that every round congests other groups"""
+    return tuple(among[(among.index(x) + n - 1) % len(among)] for x in links)
+
+
 def moved(slots: dict[str, tuple[float, float]], seed: int) -> dict[str, tuple[float, float]]:
     """The slots of one repetition. The same moves in every scenario, so that only the scenario differs"""
     move = random.Random(f"slots-{seed}")
@@ -66,7 +82,9 @@ class Net:
     """One run. A limited link is named after its lower end."""
 
     def __init__(self, name: str, seed: int, simulator: tuple[str, ...] | None = None, slots: dict | None = None, duration: float | None = None):
-        self.name, self.seed, self.simulator, self.duration = name, seed, simulator, duration or DURATION
+        slots = slots or timeline()
+        self.name, self.seed, self.simulator = name, seed, simulator
+        self.duration = duration or math.ceil((max(b for _, b in slots.values()) + GAP_S) / 5) * 5
         self.top: dict[str, int] = {}                    # client -> its top quality, kb/s
         self.delay: dict[str, float] = {}                # client -> one way, ms
         self.router: dict[str, str] = {}                 # client -> the router it is connected to
@@ -74,6 +92,7 @@ class Net:
         self.phase: dict[str, int] = {}                  # client -> its keyframe moment within the second, ms
         self.access: dict[str, dict] = {}                # client -> jitter and loss of its last link
         self.server: dict = {}                           # more settings of every server
+        self.abr = "full"                                # bitrate adaptation of all clients, or "fixed"
         self.ends: dict[str, tuple[str, str]] = {}       # limited link -> (from, to)
         self.members: dict[str, list[str]] = {}          # limited link -> the clients behind it
         self.mbps: dict[str, float] = {}
@@ -81,7 +100,7 @@ class Net:
         self.events: list[dict] = []
         self.expect: list[dict] = []
         self.open: list[dict] = []                       # events without a planned answer
-        self.slots = moved(slots or SLOTS, seed)
+        self.slots = moved(slots, seed)
 
     def link(self, name: str, a: str, members: list[str], mbps: float, aqm: str = "pfifo") -> None:
         """A limited link a -> name"""
@@ -99,7 +118,7 @@ class Net:
 
     def udp(self, at: float, kind: str, link: str, name: str, mbps: float, seconds: float) -> None:
         """Poisson UDP over one link; mbps on the wire"""
-        seed, rate, seconds = self.seed * 1000 + len(self.events), round(mbps / UDP_WIRE, 3), round(seconds, 3)
+        seed, rate, seconds = self.seed * 10000 + len(self.events), round(mbps / UDP_WIRE, 3), round(seconds, 3)
         more = {"duration_s": seconds, "rate_mbps": rate} if kind == "bg" else {"bursts": [{"start_s": 0, "duration_s": seconds, "rate_mbps": rate}]}
         self.add(at, kind, id=name, route=link, process="poisson", flow_weights=[1.0] * UDP_FLOWS, seed=seed, **more)
 
@@ -117,8 +136,10 @@ class Net:
             sizes.append(max(1, int(min(left, WEB_MAX_B, WEB_MEAN_B * (WEB_SHAPE - 1) / WEB_SHAPE * rng.paretovariate(WEB_SHAPE)))))
             left -= sizes[-1]
         starts = sorted(round(rng.uniform(0, seconds - 5), 3) for _ in sizes)
-        self.add(WEB_FROM_S, "salvo", id=f"calm-{link}-web", route=link, duration_s=seconds, cc="cubic",
-                 flows=[{"start_s": t, "bytes": b} for t, b in zip(starts, sizes)])
+        flows = [{"start_s": t, "bytes": b} for t, b in zip(starts, sizes)]
+        parts = math.ceil(len(flows) / WEB_FLOWS)
+        for i in range(parts):
+            self.add(WEB_FROM_S, "salvo", id=f"calm-{link}-web{i + 1 if i else ''}", route=link, duration_s=seconds, cc="cubic", flows=flows[i::parts])
         self.udp(0, "bg", link, f"calm-{link}-udp", (1 - TCP_SHARE - WEB_SHARE) * total, self.duration)
 
     def overload(self, link: str, name: str, start: float, end: float, recipe: str) -> None:
@@ -142,7 +163,7 @@ class Net:
         """Congest links in a slot: by traffic (links), or by a fall of their rate to `to` Mb/s (falls: lines of single clients).
         stagger: how much later the links start, in turn. gone: clients that are not there"""
         start, end = self.slots[slot]
-        stagger = stagger or (STAGGER_S if slot == "C" else (0,))
+        stagger = stagger or (STAGGER_S if slot[0] == "C" else (0,))
         for i, x in enumerate(links):
             self.overload(x, f"{slot}-{x}", start + stagger[i % len(stagger)], end, recipe)
         for x in falls:
@@ -169,7 +190,7 @@ class Net:
                  *((f"tx-{x}", a) for x, (a, _) in self.ends.items()), *((b, f"rx-{x}") for x, (_, b) in self.ends.items())]
         shaped = {a for a, _ in self.ends.values()}
         topology = {
-            "publishers": {p: {"cc_algo": x, "send_buffer_ms": 500, "ladder_kbps": ladder, "ip_ratio": 4, "seed": self.seed,
+            "publishers": {p: {"cc_algo": x, "send_buffer_ms": 500, "ladder_kbps": ladder, "ip_ratio": 4, "seed": self.seed, "abr": {"mode": self.abr},
                                **(self.server if x == "copa" else {})} for x, p in server.items()},
             "subscribers": {c: {"connects_to": server[cc[c]], "rate_kbps": r, **({"phase_ms": self.phase[c]} if c in self.phase else {})}
                             for c, r in self.top.items()},

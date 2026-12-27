@@ -1,4 +1,4 @@
-"""The 26 emulation scenarios (docs/design/scenarios.md, sections 3 to 5) and the Copa test. The user starts them.
+"""The 26 emulation scenarios (docs/design/scenarios.md, sections 3 to 5), some of them with fixed quality, and the Copa test. The user starts them.
 
     .venv/bin/python experiments/run.py plan emulation --repeat 10           # 170 runs: ten seeds of the matched sets, five of the others
     .venv/bin/python experiments/run.py start emulation --only Q1,S8 --background
@@ -13,7 +13,7 @@ from __future__ import annotations
 import random
 from itertools import cycle, islice
 
-from experiments.parts import FAR_MS, MIDDLE, NEAR_MS, SCREEN, TOP, Net, assign
+from experiments.parts import FAR_MS, MIDDLE, NEAR_MS, ROUNDS, SCREEN, TOP, Net, assign, timeline, turned
 from experiments.simulation import bridge
 from quiclab.campaign import Plan
 
@@ -22,7 +22,7 @@ MIX = (BBR, BBR, CUBIC, COPA)
 REPEATS = {"Q": 10, "K": 10, "C": 10, "S": 5, "N": 5, "R": 5}                # by the first letter of the name
 DEVELOPMENT = ("S1", "S5", "S8", "S11", "N1", "N4")                         # all others are held out
 JITTER = {"jitter_ms": 5, "jitter_distribution": "truncnormal", "jitter_keep_order": True}        # cut at 15 ms
-LEAVES, PORTS, PHONES = ("l1", "l2", "l3", "l4"), ("p1", "p2"), ("m1", "m2", "m3")
+LEAVES, PORTS, SITES, PHONES = ("l1", "l2", "l3", "l4"), ("p1", "p2"), ("home", "venue", "office"), ("m1", "m2", "m3")
 
 # group -> (top qualities, controllers of the default mix)
 T1 = {x: ((TOP, TOP, MIDDLE, MIDDLE), MIX) for x in LEAVES}
@@ -70,10 +70,10 @@ def only(cc: str, groups=T1) -> dict[str, tuple[str, ...]]:
 
 
 def base_story(net: Net, recipe: str = "MIX") -> None:
-    net.slot("A", ("l1",), recipe=recipe)
-    net.slot("B", ("l2", "l3"), recipe=recipe)
-    net.slot("C", ("l1", "l2", "l4"), recipe=recipe)
-    net.slot("D", ("core",), recipe=recipe)
+    for n in range(1, ROUNDS + 1):
+        for slot, links in (("A", ("l1",)), ("B", ("l2", "l3")), ("C", ("l1", "l2", "l4"))):
+            net.slot(f"{slot}{n}", turned(links, LEAVES, n), recipe=recipe)
+        net.slot(f"D{n}", ("core",), recipe=recipe)
 
 
 def matched(seed: int) -> list[Net]:
@@ -93,94 +93,106 @@ def matched(seed: int) -> list[Net]:
 
 
 def stories(seed: int) -> list[Net]:
-    out = []
+    """Every story has ROUNDS rounds of its slots; `turned` moves the links on from round to round"""
+    out, rounds = [], range(1, ROUNDS + 1)
 
     def new(name: str, groups: dict, **more) -> Net:
         out.append(network(name, seed, groups, **more))
         return out[-1]
 
     s = new("S1-evening-peering-peak", T2)
-    s.slot("A", ("p1",), recipe="TCP")
-    s.slot("B", ("p2",), recipe="TCP")
-    s.slot("C", PORTS, recipe="TCP")
-    s.slot("D", PORTS, recipe="TCP", stagger=(0, 4))
+    for n in rounds:
+        s.slot(f"A{n}", turned(("p1",), PORTS, n), recipe="TCP")
+        s.slot(f"B{n}", turned(("p2",), PORTS, n), recipe="TCP")
+        s.slot(f"C{n}", turned(PORTS, PORTS, n), recipe="TCP")
+        s.slot(f"D{n}", turned(PORTS, PORTS, n), recipe="TCP", stagger=(0, 4))
 
-    s = new("S2-derby-night", T2, aqm="red", mbps=dict.fromkeys(PORTS, 100), duration=220,
-            slots={"A": (60, 70), "B": (90, 105), "C": (125, 165), "D": (185, 200)})
+    s = new("S2-derby-night", T2, aqm="red", mbps=dict.fromkeys(PORTS, 100), slots=timeline(first=60))
     late = [s.members[p][j] for j in random.Random(f"join-{seed}").sample(range(8), 4) for p in PORTS]
     for i, c in enumerate(late):
         s.add(12 + 4 * i, "join", subscriber=c)
-    for slot, links in (("A", ("p1",)), ("B", ("p2",)), ("C", PORTS), ("D", PORTS)):
-        s.slot(slot, links, recipe="MIX")
+    for n in rounds:
+        for slot, links in (("A", ("p1",)), ("B", ("p2",)), ("C", PORTS), ("D", PORTS)):
+            s.slot(f"{slot}{n}", turned(links, PORTS, n), recipe="MIX")
 
     s = new("S3-overseas-viewers", T2, aqm="codel", delays=FAR_MS)
-    for slot, links in (("A", ("p1",)), ("B", PORTS), ("C", PORTS), ("D", ("p2",))):
-        s.slot(slot, links, recipe="MIX")
+    for n in rounds:
+        for slot, links in (("A", ("p1",)), ("B", PORTS), ("C", PORTS), ("D", ("p2",))):
+            s.slot(f"{slot}{n}", turned(links, PORTS, n), recipe="MIX")
 
     s = new("S4-cable-evening", T2, aqm="pie")
-    s.slot("A", ("p2",), recipe="TCP")
-    s.slot("B", PORTS, recipe="TCP")
-    start, end = s.slots["C"]                            # the second group appears and disappears beside the first
-    s.overload("p1", "C-p1", start, end, "TCP")
-    s.overload("p2", "C-p2", start + 10, end - 10, "TCP")
-    s.should("C", "p1 all the time, p2 in the middle of it", start, end, PORTS)
-    s.slot("D", ("p1",), recipe="TCP")
+    for n in rounds:
+        one, other = turned(PORTS, PORTS, n)
+        s.slot(f"A{n}", (other,), recipe="TCP")
+        s.slot(f"B{n}", PORTS, recipe="TCP")
+        start, end = s.slots[f"C{n}"]                    # the second group appears and disappears beside the first
+        s.overload(one, f"C{n}-{one}", start, end, "TCP")
+        s.overload(other, f"C{n}-{other}", start + 10, end - 10, "TCP")
+        s.should(f"C{n}", f"{one} all the time, {other} in the middle of it", start, end, PORTS)
+        s.slot(f"D{n}", (one,), recipe="TCP")
 
-    s = new("S5-travelling-bottleneck", T1, delays=FAR_MS, duration=220,
-            slots={"A": (20, 35), "B": (55, 70), "C": (90, 125), "D": (145, 160), "E": (180, 195)})
-    for slot, links in (("A", ("l1", "l2")), ("B", ("core",)), ("C", ("l3", "l4")), ("D", ("core",)), ("E", ("l1", "l3"))):
-        s.slot(slot, links, recipe="TCP")
+    s = new("S5-travelling-bottleneck", T1, delays=FAR_MS, slots=timeline(lengths={"A": 15, "B": 15, "C": 35, "D": 15, "E": 15}))
+    for n in rounds:
+        for slot, links in (("A", ("l1", "l2")), ("B", ("core",)), ("C", ("l3", "l4")), ("D", ("core",)), ("E", ("l1", "l3"))):
+            s.slot(f"{slot}{n}", links if links == ("core",) else turned(links, LEAVES, n), recipe="TCP")
 
     s = new("S6-ordinary-weekday", T1, aqm="red", mbps={"core": 400, **dict.fromkeys(LEAVES, 100)})
-    for slot, links, load in (("A", LEAVES, 0.85), ("B", ("l2",), 1.0), ("D", ("core",), 0.85)):
-        start, end = s.slots[slot]
-        for x in links:                                  # video at top quality counts here
-            s.udp(start, "bursts", x, f"{slot}-{x}", (load - 0.6) * s.mbps[x], end - start)
-        if load < 1:
-            s.should(slot, f"{', '.join(links)} at {load:.0%}", start, end, ())
-        else:
-            s.open.append({"event": slot, "what": f"{', '.join(links)} at {load:.0%}", "start_s": start, "end_s": end})
-    s.slot("C", ("l1", "l3"), recipe="MIX")
+    for n in rounds:
+        for slot, links, load in (("A", LEAVES, 0.85), ("B", turned(("l2",), LEAVES, n), 1.0), ("D", ("core",), 0.85)):
+            start, end = s.slots[f"{slot}{n}"]
+            for x in links:                              # video at top quality counts here
+                s.udp(start, "bursts", x, f"{slot}{n}-{x}", (load - 0.6) * s.mbps[x], end - start)
+            if load < 1:
+                s.should(f"{slot}{n}", f"{', '.join(links)} at {load:.0%}", start, end, ())
+            else:
+                s.open.append({"event": f"{slot}{n}", "what": f"{', '.join(links)} at {load:.0%}", "start_s": start, "end_s": end})
+        s.slot(f"C{n}", turned(("l1", "l3"), LEAVES, n), recipe="MIX")
     s.expect.sort(key=lambda e: e["start_s"])
 
-    s = new("S7-half-time-break", T1, aqm="codel", duration=205, slots={"A": (20, 30), "B": (50, 85), "C": (110, 145), "D": (165, 180)})
-    rng = random.Random(f"visits-{seed}")
+    s = new("S7-half-time-break", T1, aqm="codel", slots=timeline(lengths={"A": 10, "B": 35, "C": 35, "D": 15}))
+    rng = random.Random(f"visits-{seed}")                # in the first round one client leaves, one pauses and two come
     leaver, sleeper, *new_ones = (rng.choice(s.members[x]) for x in LEAVES)
-    b, c = s.slots["B"][0], s.slots["C"][0]
+    b, c = s.slots["B1"][0], s.slots["C1"][0]
     s.add(b + 12, "leave", subscriber=leaver)
     s.add(b + 20, "pause", subscriber=sleeper, duration_s=5)
     for x, before in zip(new_ones, (20, 18)):
         s.add(c - before, "join", subscriber=x)
-    s.slot("A", ("l1",), recipe="MIX")
-    s.slot("B", ("l1", "l2"), recipe="MIX")
-    s.slot("C", ("l3", "l4"), recipe="MIX")
-    s.slot("D", ("core",), recipe="MIX", gone=(leaver,))
+    for n in rounds:
+        for slot, links in (("A", ("l1",)), ("B", ("l1", "l2")), ("C", ("l3", "l4"))):
+            s.slot(f"{slot}{n}", turned(links, LEAVES, n), recipe="MIX", gone=() if n == 1 else (leaver,))
+        s.slot(f"D{n}", ("core",), recipe="MIX", gone=(leaver,))
 
     s = new("S8-family-and-sports-bar", T3)
-    s.slot("A", ("home",), recipe="TCP")
-    s.slot("B", ("home", "venue"), recipe="TCP")
-    s.slot("C", ("venue", "office"), ("m1",), recipe="TCP")
-    s.slot("D", ("nb",), recipe="TCP")
+    for n in rounds:
+        s.slot(f"A{n}", turned(("home",), SITES, n), recipe="TCP")
+        s.slot(f"B{n}", turned(("home", "venue"), SITES, n), recipe="TCP")
+        s.slot(f"C{n}", turned(("venue", "office"), SITES, n), turned(("m1",), PHONES, n), recipe="TCP")
+        s.slot(f"D{n}", ("nb",), recipe="TCP")
 
     s = new("S9-mixed-neighbourhood", T3, aqm={"home": "pie", "office": "red"})
-    for slot, links in (("A", ("office",)), ("B", ("home", "office")), ("C", ("home", "venue", "office")), ("D", ("nb",))):
-        s.slot(slot, links, recipe="TCP")
+    for n in rounds:
+        for slot, links in (("A", ("office",)), ("B", ("home", "office")), ("C", SITES)):
+            s.slot(f"{slot}{n}", turned(links, SITES, n), recipe="TCP")
+        s.slot(f"D{n}", ("nb",), recipe="TCP")
 
     s = new("S10-train-commuters", T3, cc=two(BBR, CUBIC))
     s.access.update(dict.fromkeys((*s.members["venue"], *(f"{x}-c1" for x in PHONES)), JITTER))
-    s.slot("A", falls=PHONES)
-    s.slot("B", ("venue",), recipe="MIX")
-    s.slot("C", ("nb",), PHONES, recipe="MIX")
-    s.slot("D", falls=PHONES, to=1.5)
+    for n in rounds:
+        s.slot(f"A{n}", falls=PHONES)
+        s.slot(f"B{n}", turned(("venue",), SITES, n), recipe="MIX")
+        s.slot(f"C{n}", ("nb",), PHONES, recipe="MIX")
+        s.slot(f"D{n}", falls=PHONES, to=1.5)
 
     s = new("S11-modern-home-routers", T3, aqm="fq_codel")
-    for slot, links in (("A", ("home",)), ("B", ("home", "venue")), ("C", ("home", "venue", "office")), ("D", ("venue",))):
-        s.slot(slot, links, recipe="MANY")
+    for n in rounds:
+        for slot, links in (("A", ("home",)), ("B", ("home", "venue")), ("C", SITES), ("D", ("venue",))):
+            s.slot(f"{slot}{n}", turned(links, SITES, n), recipe="MANY")
 
     s = new("S12-small-office-shaper", T3, aqm="codel", cc=two(BBR, COPA))
     s.access.update(dict.fromkeys(s.top, {"loss_pct": 0.1}))
-    for slot, links in (("A", ("office",)), ("B", ("venue", "office")), ("C", ("home", "office")), ("D", ("home", "venue", "office"))):
-        s.slot(slot, links, recipe="TCP")
+    for n in rounds:
+        for slot, links in (("A", ("office",)), ("B", ("venue", "office")), ("C", ("home", "office")), ("D", SITES)):
+            s.slot(f"{slot}{n}", turned(links, SITES, n), recipe="TCP")
     return out
 
 
@@ -208,9 +220,11 @@ def noisy_air(seed: int) -> Net:
 
 def route_change(seed: int) -> Net:
     """N3: delays rise together without any queue: +60 ms is ambiguous, +120 ms is late"""
-    net = network("N3-route-change", seed, T2, slots={"A": (20, 30), "B": (55, 65), "C": (90, 100)})
-    for slot, who, more in (("A", net.members["p1"], 60), ("B", net.members["p1"], 120), ("C", [c for p in PORTS for c in net.members[p][::2]], 120)):
-        start, end = net.slots[slot]
+    net = network("N3-route-change", seed, T2, slots=timeline(lengths={"A": 10, "B": 10, "C": 10}))
+    for slot, (start, end) in net.slots.items():
+        n = int(slot[1:])
+        port = net.members[turned(("p1",), PORTS, n)[0]]
+        who, more = {"A": (port, 60), "B": (port, 120), "C": ([c for p in PORTS for c in net.members[p][(n - 1) % 2::2]], 120)}[slot[0]]
         for c in who:
             for at, ms in ((start, net.delay[c] + more), (end, net.delay[c])):
                 net.add(at, "link", **{"from": net.router[c], "to": c, "delay_ms": ms, "label": f"{slot}-{c}"})
@@ -248,7 +262,7 @@ def copa(seed: int) -> list[Plan]:
         for standing in (False, True):
             net = network(f"copa-{'jitter' if jitter else 'smooth'}-{'standing' if standing else 'default'}", seed, T1, cc=only(COPA),
                           slots={"A": (40, 50)}, duration=80)
-            net.cc["ctrl"] = COPA
+            net.cc["ctrl"], net.abr = COPA, "fixed"
             net.server = {"copa_rtt_standing": True} if standing else {}
             net.access.update(dict.fromkeys(net.top, JITTER) if jitter else {})
             net.slot("A", ("l1", "l2"))
@@ -256,9 +270,24 @@ def copa(seed: int) -> list[Plan]:
     return out
 
 
+def fixed(seed: int) -> list[Plan]:
+    """The same runs without bitrate adaptation. Q1 to Q5 have every queue and all three controllers, but only the recipe MIX. S8 adds
+    greedy TCP and a line whose rate falls, S11 many small TCP flows, N5 plain UDP: with them every kind of congestion is there"""
+    nets = [*matched(seed)[:5], *(n for n in stories(seed) if n.name.split("-")[0] in ("S8", "S11"))]
+    out = []
+    for net, background in (*((n, "mixed") for n in nets), (planned_overload_pie(seed), "udp")):
+        short, _, rest = net.name.partition("-")
+        repeats, net.name, net.abr = REPEATS[short[0]], f"{short}fixed-{rest}", "fixed"
+        if seed <= repeats:
+            out.append(finished(net, background))
+    return out
+
+
 def plans(seed: int, test: str = "") -> list[Plan]:
     if test == "copa":
         return copa(seed)
+    if test == "fixed":
+        return fixed(seed)
     n4 = bridge(seed, testbed=True)
     n4.info["role"] = "development"
     out = [*map(finished, matched(seed)), *map(finished, stories(seed)), finished(quiet_evening(seed)), finished(noisy_air(seed)),

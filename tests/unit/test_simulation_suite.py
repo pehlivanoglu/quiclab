@@ -15,13 +15,13 @@ from experiments import simulation as S  # noqa: E402
 from tests.unit.test_sim_plan import P, qrun  # noqa: E402  (the simulator's plan reader)
 
 GROUPS = {          # clients behind the congested links, slot by slot
-    "SIM1": [[4], [4, 4], [4, 4, 4], [16]],
-    "SIM2": [[10], [3, 18], [2, 6, 15, 22], [10, 48]],
-    "SIM3": [[30], [9, 54], [6, 18, 45, 66], [30, 144]],
+    "SIM1": [[4], [4, 4], [4, 4, 4], [16]] * 3,
+    "SIM2": [[10], [3, 18], [2, 6, 15, 22], [10, 48], [12], [4, 10], [3, 8, 12, 18], [8, 52], [22], [2, 15], [4, 6, 10, 22], [18, 48]],
     "SIM4": [[100], [30, 180], [20, 60, 150, 220], [100, 480]],
     "SIM5": [[5, 24, 51], [2, 8, 14, 18, 32, 40], [3, 4, 6, 7, 11, 17, 20, 25, 27, 33, 42, 46], [2, 8, 12, 34, 37, 48, 140]],
-    "SIM6": [[28], [1] * 100, [1] * 100 + [5, 12, 28, 55], [1] * 20 + [55]],
+    "SIM6": [x for a, d in ((28, 55), (55, 12), (12, 28)) for x in ([a], [1] * 100, [1] * 100 + [5, 12, 28, 55], [1] * 20 + [d])],
 }
+GROUPS["SIM3"] = [[3 * n for n in slot] for slot in GROUPS["SIM2"]]
 CLIENTS = {"SIM1": 17, "SIM2": 100, "SIM3": 300, "SIM4": 1000, "SIM5": 1000, "SIM6": 300}      # SIM1: and ctrl
 
 
@@ -83,7 +83,9 @@ def test_groups_and_loads(plans, name):
     assert len(p.topology["subscribers"]) == CLIENTS[name]
     assert set(p.topology["publishers"]) == {"pub"} and p.topology["publishers"]["pub"]["cc_algo"] == "bbr3"
     assert p.topology["publishers"]["pub"]["ip_ratio"] == 4                  # user, 2026-12-26, testbed and simulator
-    for (a, b), groups in zip(P0.SLOTS.values(), GROUPS[name]):
+    slots = P0.timeline(len(p.expect) // 4)
+    assert len(slots) == len(GROUPS[name]) == (4 if name in ("SIM4", "SIM5") else 12)
+    for (a, b), groups in zip(slots.values(), GROUPS[name]):
         middle = (a + b) / 2 + 3
         load = udp(p, middle)
         mbps = rates(p, middle)
@@ -108,8 +110,8 @@ def test_nothing_else_is_ever_congested(plans, name):
     p = plans[name]
     links, congested = behind(p), Counter()
     slots = [(e["start_s"], e["end_s"], set(e["expect"])) for e in p.expect]
-    assert all(b[0] - a[1] >= 17 for a, b in zip(slots, slots[1:])) and slots[0][0] >= 20 and slots[-1][1] <= 158
-    edges = sorted({0, 180, *(e["at_s"] for e in p.scenario["events"]),
+    assert all(b[0] - a[1] >= 25 for a, b in zip(slots, slots[1:])) and slots[0][0] >= 20 and slots[-1][1] <= p.scenario["duration_s"] - 22
+    edges = sorted({0, p.scenario["duration_s"], *(e["at_s"] for e in p.scenario["events"]),
                     *(e["at_s"] + e["bursts"][0]["duration_s"] for e in p.scenario["events"] if e["type"] == "bursts")})
     for a, b in zip(edges, edges[1:]):
         if b - a < 1e-6:                                                   # the same moment, rounded
@@ -118,9 +120,9 @@ def test_nothing_else_is_ever_congested(plans, name):
         now = {c for x in links if load[x] + video(p, links[x]) > 0.61 * mbps[x] for c in links[x]}
         assert not now or any(s <= a and b <= e + 1e-6 and now <= c for s, e, c in slots)
         congested.update(dict.fromkeys(now, b - a))
-    calm = {c: 1 - (congested[c] + 9 * sum(c in who for *_, who in slots)) / 180 for c in p.topology["subscribers"]}
+    calm = {c: 1 - (congested[c] + 9 * sum(c in who for *_, who in slots)) / p.scenario["duration_s"] for c in p.topology["subscribers"]}
     private = {c for c in calm if name == "SIM6" and c.startswith("p") and int(c[1:].split("-")[0]) <= 20}
-    assert min(v for c, v in calm.items() if c not in private) >= (0.39 if name == "SIM1" else 0.62)
+    assert min(v for c, v in calm.items() if c not in private) >= (0.39 if name == "SIM1" else 0.60)
     assert all(calm[c] >= 0.48 for c in private)
 
 
@@ -172,8 +174,8 @@ def test_repetitions_move_the_slots_only(plans):
         assert q.topology["subscribers"] == p.topology["subscribers"] and q.scenario["links"] == p.scenario["links"]
         assert [e["links"] for e in q.expect] == [e["links"] for e in p.expect]
         starts = [[e["start_s"] for e in x.expect] for x in (p, q)]
-        assert starts[0] != starts[1] and all(0 <= t - a <= 3 for s in starts for t, (a, _) in zip(s, P0.SLOTS.values()))
-        assert [e["start_s"] for e in p.expect] == [e["start_s"] for e in plans["SIM1"].expect]
+        assert starts[0] != starts[1] and all(0 <= t - a <= 3 for s in starts for t, (a, _) in zip(s, P0.timeline().values()))
+        assert all(e["start_s"] == f["start_s"] for e, f in zip(p.expect, plans["SIM1"].expect))
         seeds = [e["seed"] for e in p.scenario["events"] if "seed" in e]
         assert len(set(seeds)) == len(seeds)
 
@@ -202,4 +204,4 @@ def test_the_simulator_takes_the_plan(plans, name, tmp_path, monkeypatch):
     assert all(rate.pop(x) == round(m * 1e6) for x, m in limits(p).items())
     assert set(rate.values()) == {100_000_000_000 if fast else 10_000_000_000}
     falls = [r for kind, r in records if kind == "linkevent"]
-    assert len(falls) == (440 if name == "SIM6" else 0) and {r["limit_p"] for r in falls} <= {"10", "150"}
+    assert len(falls) == (3 * 440 if name == "SIM6" else 0) and {r["limit_p"] for r in falls} <= {"10", "150"}

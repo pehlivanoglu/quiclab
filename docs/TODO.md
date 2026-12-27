@@ -8,10 +8,25 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 
 - [ ] Congestion ground truth ([spec](design/ground-truth.md), `evaluation/truth/congestion.py`): values approved 2026-12-25. Open: is a slowdown of the CCA itself congestion (`repo-clean-fix.md`)
 - [ ] GT-Q validation table (section 6 of the spec), only after the labels are frozen
-- [ ] Sender rule (user, 2026-12-25; the user adds it): when a connection stops being app-limited, lower the video bitrate. Reason: BBRv2 sometimes cuts its own window, the frames then wait in the sender, and the client is labelled congested although the network is not (section 2). Open points:
-  - how much to lower the bitrate, how long to wait first, and when to raise it again
-  - the rule also acts in real congestion: the clients then send less, so episodes become shorter or disappear. Compare the labels with and without it on the same scenario
-  - today every client has one fixed bitrate. The sender logs when the connection is app-limited, for every controller (`<client>-applimited.csv`). An earlier rate adaptation (`qvideo/src/Adapt.h`, share of the congestion controller's estimate) is in git at `6ddd358`
+- [ ] Bitrate adaptation ([abr](design/abr.md)), written 2026-12-26:
+  - decided: a SKIP drops one frame, not the rest of the GOP
+  - decided: lost bytes of a started frame are sent again until it is 600 ms old
+  - the 15 runs of the suite `abr` are done and sound (2026-12-26)
+  - done: no DOWN in the first 3 s of a client, and new expectations for B5, B6, B7 and B9 (user, 2026-12-26)
+  - user (2026-12-26): the adaptation may be a little slow, because the aim is the early signal of the congestion detection and the grouping; it must follow the trend and not keep the quality low for long
+  - done (user, 2026-12-26): shorter waits after a failed UP (6-12, then 12-24 GOPs), B8 with 6.5 Mb/s, B6 and B4 with new expectations, the detector's main result without the congestions after an UP
+  - done: the suite `abr` again, 411 of 435 right (2026-12-26). Open: why BBR goes down once in B10 (1 % loss, RTT 200 ms, 15 of 15) and B8 (6.5 Mb/s, 7 of 15) without a planned congestion; look for the same in N1 and N2
+  - done (user, 2026-12-26): 12 congestions per run and gaps of at least 25 s. Next: smoke of some scenarios, then the rest of repetition 1 and one repetition of the simulation in the same night; later 5 repetitions of everything, 10 of Q, K and C
+  - smoke: the calm background of paced TCP and web transfers runs on the testbed for the first time
+  - pilot: values of section 3 there, and whether clients have their quality back within the 25 s gaps
+- [ ] **Study what the bitrate adaptation does to the results, in the audit night and in the real runs (user, 2026-12-26): what does it change, how much, and how?**
+  - The question: an UP that fails makes a congestion that nobody planned (`after_up`). How many are there per scenario, controller and queue, and how long do they last? Do they start in the network or in the sender?
+  - Detector: share found, delay and false alarms, with and without them (`detector.csv`: `found` and `found_all`)
+  - Grouping: the same comparison. The tables do not have it yet; add it if there are many
+  - Labels and stimulus: does a lower bitrate end the planned congestions earlier, are they still long enough for the grouping, and is the quality back before the next one (`abr-recovery.csv`)?
+  - **The audit runs with a fixed quality**, so it has none of these congestions. It is the reference: what the pipeline does without adaptation. The effect itself shows only in pairs with the same seeds: suite `emulation` (adaptation) against `emulation-fixed` (8 scenarios: Q1-Q5, S8, S11, N5)
+  - First numbers (SIM1 in the simulator, BBR, 5 repetitions): 0 of 200 network congestions after an UP with the old waits, 1 of 201 with the short ones; 28 and 32 in the sender. Found 99.0 and 98.0 %. Copa, CUBIC and long congestions are not looked at yet
+- [ ] **Why does the detector (GCC) not find a link that is closed for 1 s?** Test B6 of the suite `abr`, 2026-12-26: 0 of 45 found, with every controller. Guess: nothing arrives in that second, so there is no growing delay to see
 - [ ] New scenarios: longest one-way path delay is 100 ms (user, 2026-12-25). 50 of the 137 K8 runs go up to 150 ms (D3, D5): shorten them
 - [ ] New scenarios: review the mild ones and reduce them. What the pilot showed (p1, p2, p3, p6; one event of each kind per run, 40 and 60 Mb/s links, so a first indication only):
 
@@ -32,12 +47,12 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 - [ ] For the paper, on the final campaign: repeat the robustness table and the random-loss result (NOTES, "Insights for the paper")
 - [ ] New scenarios: leave every client enough calm time (more than 10 % of the run), otherwise its normal latency is measured too high and episodes are missed. Check `ambiguous_s` and `clear_s` in `truth/congestion-clients.csv` of the pilot runs. Too little: lower the loss or the bitrate
 - [ ] Hayes scenarios (`evaluation/baselines/hayes-2020/scenarios.py`): change them a little so that they have enough calm time too. In an old smoke run the clients were congested 86-93 % of the time. List every difference from the paper in [baselines](design/baselines.md)
-- [ ] Pilot of the 26 scenarios: the checks of [scenarios](design/scenarios.md), section 11, and the open decisions of section 10. The suite is written (`experiments/emulation.py`, suite `emulation`, 2026-12-26); it waits for the user's bitrate adaptation
+- [ ] Pilot of the 26 scenarios: the checks of [scenarios](design/scenarios.md), section 11, and the open decisions of section 10. The suites are written (`emulation`, and `emulation-fixed` without bitrate adaptation, 2026-12-26)
 - [ ] Remove K8 (`experiments/k8/`) when the new campaign works
 
 ## 2. Before the first campaign
 
-- [ ] Congestion truth, BBRv2: short episodes without congestion in the network. The sender cuts its window to about half (probably ProbeRTT), and a keyframe then waits in the sender; no loss, smoothed RTT below 1.2 x minimum. 14 of 43 episodes in the K8 `e-tcp` check run, 18 of 66 in `e-mix`, 9 of 75 in `e-hjoin`, 0 of 20 with CUBIC. The sender rule in section 1 is meant to solve this; check these counts again after it
+- [ ] Congestion truth, BBRv2: short episodes without congestion in the network. The sender cuts its window to about half (probably ProbeRTT), and a keyframe then waits in the sender; no loss, smoothed RTT below 1.2 x minimum. 14 of 43 episodes in the K8 `e-tcp` check run, 18 of 66 in `e-mix`, 9 of 75 in `e-hjoin`, 0 of 20 with CUBIC. Check these counts again with the bitrate adaptation
 - [ ] FlowBot scenario capacity-60Mbps in the testbed: every bottleneck is overloaded from start to end, 25-26 of 37 clients have no normal latency (two runs), so the congestion truth cannot label them. Same problem as Hayes (section 1)
 - [ ] Read them: health checks, no sending pauses, no lost trace events, new queue limit in place
 - [ ] Check the load of tcp and web events
@@ -62,6 +77,7 @@ The rule stays as it is (`design/ground-truth.md`, section 6). It is a good esti
 
 - [ ] GCC-based detector (`evaluation/detector/gcc.py`): uses every packet since 2026-12-25. Compare the false alarms with the pilot on the next runs. The old rules that hold an alarm are on `grouping-v2` (`analysis/scripts/persistence`).
 - [ ] Controlled pairs, same path: Copa with and without jitter; synchronised and shifted keyframes
+- [ ] **Check in the pilot (user, 2026-12-26): Copa gets almost no frames through in congestion.** In the Copa test, before the bitrate adaptation, 11-15 % of the congested clients' frames arrived during the 10 s event, in both settings; 41-51 % never left the sender and 38-47 % were sent, lost a packet and were not sent again (the limit for that was 500 ms, now 600 ms). Look again with the adaptation: it lowers the load, but that may not be enough. Found on 2026-12-26 (test B7, `design/abr.md`, section 6): without any other traffic, too, Copa sends 3.3 times what a slow link carries and loses most frames. Whether it also loses its share to UDP and TCP is not examined
 - [ ] Copa: the user wants both settings tested (2026-12-26), mvfst's default and `copaUseRttStanding`. Suite `copa`: 4 runs of 80 s, with and without jitter, everything else the same. The user starts it; then choose one for the campaign (server option `copa_rtt_standing`)
 - [ ] Run the baselines on the new recordings
 - [ ] User runs the Hayes and FlowBot scenarios again: their sender limit went from 1 s to 500 ms
@@ -75,7 +91,7 @@ The plan is in [scenarios](design/scenarios.md), section 6. The order below is t
 - [x] 1. Sender: one QUIC stream per frame and the testbed's 500 ms rule; record files with the testbed's columns (2026-12-26)
 - [x] 2. Queues: every shaped queue needs a limit in the scenario; RED with the testbed's probability (0.1, one constant for both), averaging weight and drop spacing. Keyframe size, queue limits and background RTT come from the scenario files (step 6)
 - [x] 3. The limit of a pfifo follows the link rate, so it stays 150 ms (at least 10 packets)
-- [ ] 4. Bitrate adaptation with the same rule as the testbed. **Waits for the user's adaptation in the testbed.** Until then nothing here can be a final result
+- [x] 4. Bitrate adaptation: the same code as the testbed (2026-12-26). What a SKIP drops is still open (section 1)
 - [x] 5. Comments that named removed pages; byte-for-byte check of one run per queue type, a rate fall, two levels and a large group (`tests/unit/test_sim_run.py`)
 
 **Plans and evaluation**
@@ -92,7 +108,6 @@ The plan is in [scenarios](design/scenarios.md), section 6. The order below is t
 
 ## 5. Later
 
-- [ ] ABR in sender and client
 - [ ] ECN and L4S
 - [ ] Fixed client player for QoE
 - [ ] Live detector on the server (today everything is replayed offline)

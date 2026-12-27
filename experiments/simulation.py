@@ -19,12 +19,14 @@ AQMS = ("pfifo", "codel", "pie", "red")                  # the simulator has no 
 LARGE = ("--fast-links", "--ports", "route")             # links without a rate must not limit 1000 clients
 
 CITY = {"r1": (2, 4, 8, 12, 22), "r2": (3, 6, 10, 15, 18)}
-CITY_SLOTS = {"A": ("r2-10",), "B": ("r2-3", "r2-18"), "C": ("r1-2", "r2-6", "r2-15", "r1-22"), "D": ("r1", "r2-10")}
+CITY_SLOTS = {"A1": ("r2-10",), "B1": ("r2-3", "r2-18"), "C1": ("r1-2", "r2-6", "r2-15", "r1-22"), "D1": ("r1", "r2-10"),
+              "A2": ("r1-12",), "B2": ("r1-4", "r2-10"), "C2": ("r1-8", "r2-3", "r2-18", "r1-12"), "D2": ("r2", "r1-8"),
+              "A3": ("r1-22",), "B3": ("r1-2", "r2-15"), "C3": ("r1-4", "r2-6", "r2-10", "r1-22"), "D3": ("r1", "r2-18")}
 MANY = {"r1": (2, 4, 8, 12, 20, 34), "r2": (2, 3, 5, 9, 14, 22, 33, 52), "r3": (3, 4, 6, 8, 12, 17, 24, 32, 42, 52),
         "r4": (2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 48, 55), "r5": (2, 4, 6, 8, 11, 14, 18, 22, 27, 32, 37, 42, 46, 51)}
-MANY_SLOTS = {"A": ("r2-5", "r3-24", "r5-51"), "B": ("r1-2", "r2-14", "r3-8", "r4-40", "r5-18", "r5-32"),
-              "C": ("r1-4", "r1-20", "r2-3", "r2-33", "r3-6", "r3-17", "r3-42", "r4-7", "r4-25", "r5-11", "r5-27", "r5-46"),
-              "D": ("r2", "r1-34", "r3-12", "r4-2", "r4-48", "r5-8", "r5-37")}
+MANY_SLOTS = {"A1": ("r2-5", "r3-24", "r5-51"), "B1": ("r1-2", "r2-14", "r3-8", "r4-40", "r5-18", "r5-32"),
+              "C1": ("r1-4", "r1-20", "r2-3", "r2-33", "r3-6", "r3-17", "r3-42", "r4-7", "r4-25", "r5-11", "r5-27", "r5-46"),
+              "D1": ("r2", "r1-34", "r3-12", "r4-2", "r4-48", "r5-8", "r5-37")}
 
 
 class Net(P.Net):
@@ -55,10 +57,10 @@ def bridge(seed: int, testbed: bool = False) -> Plan:
         net.link(x, "core", net.clients(x, 4, x), 50)
     net.link("core", "r0", list(net.top), 200)
     net.top["ctrl"], net.delay["ctrl"], net.router["ctrl"] = MIDDLE, 15, "r0"
-    net.slot("A", ("l1",))
-    net.slot("B", ("l2", "l3"))
-    net.slot("C", ("l1", "l2", "l4"))
-    net.slot("D", ("core",))
+    for n in range(1, P.ROUNDS + 1):
+        for slot, links in (("A", ("l1",)), ("B", ("l2", "l3")), ("C", ("l1", "l2", "l4"))):
+            net.slot(f"{slot}{n}", P.turned(links, tuple(leaves), n))
+        net.slot(f"D{n}", ("core",))
     return net.plan({"scenario": "N4" if testbed else "SIM1"})
 
 
@@ -67,11 +69,11 @@ def city(number: int, factor: int, seed: int) -> Plan:
     def grown(link: str) -> str:
         region, _, size = link.partition("-")
         return f"{region}-{int(size) * factor}" if size else region
-    net = Net(f"SIM{number}-city-final-{100 * factor}", seed, LARGE)
+    net = Net(f"SIM{number}-city-final-{100 * factor}", seed, LARGE, P.timeline(1) if number == 4 else None)
     for region, leaves in CITY.items():
         net.region(region, "r0", tuple(n * factor for n in leaves))
-    for slot, links in CITY_SLOTS.items():
-        net.slot(slot, tuple(grown(x) for x in links))
+    for slot in net.slots:
+        net.slot(slot, tuple(grown(x) for x in CITY_SLOTS[slot]))
     return net.plan({"scenario": f"SIM{number}"})
 
 
@@ -79,13 +81,13 @@ def neighbourhood_queues() -> dict[str, str]:
     """Every queue type on leaves of all sizes: along the sizes, each four leaves have the four types, in a turning order. First the
     twelve leaves of slot C, so that it has three of each type, then the leaves of the other slots, then those never congested"""
     def turn(link: str) -> int:
-        return 0 if link in MANY_SLOTS["C"] else 1 if any(link in x for x in MANY_SLOTS.values()) else 2
+        return 0 if link in MANY_SLOTS["C1"] else 1 if any(link in x for x in MANY_SLOTS.values()) else 2
     leaves = sorted((turn(x), n, x) for region, sizes in MANY.items() for n in sizes for x in [f"{region}-{n}"])
     return {x: AQMS[(i + i // 4) % 4] for i, (_, _, x) in enumerate(leaves)}
 
 
 def many_neighbourhoods(seed: int) -> Plan:
-    net, queues = Net("SIM5-many-neighbourhoods", seed, LARGE), neighbourhood_queues()
+    net, queues = Net("SIM5-many-neighbourhoods", seed, LARGE, P.timeline(1)), neighbourhood_queues()
     for region, leaves in MANY.items():
         net.region(region, "r0", leaves, queues)
     for slot, links in MANY_SLOTS.items():
@@ -104,10 +106,11 @@ def coincidence_night(seed: int) -> Plan:
         net.top[c], net.router[c], net.delay[c] = (MIDDLE, TOP)[i % 2], x, NEAR_MS[(i + i // 4) % 4]
         net.link(x, "r0", [c], MIN_MBPS)
     net.clients("free", 100, "r0")
-    net.slot("A", ("r28",))
-    net.slot("B", falls=lines)
-    net.slot("C", ("r5", "r12", "r28", "r55"), lines)
-    net.slot("D", ("r55",), lines[:20])
+    for n, (a, d) in enumerate((("r28", "r55"), ("r55", "r12"), ("r12", "r28")), 1):
+        net.slot(f"A{n}", (a,))
+        net.slot(f"B{n}", falls=lines)
+        net.slot(f"C{n}", ("r5", "r12", "r28", "r55"), lines)
+        net.slot(f"D{n}", (d,), lines[20 * (n - 1):20 * n])
     return net.plan({"scenario": "SIM6"})
 
 

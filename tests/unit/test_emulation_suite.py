@@ -11,12 +11,17 @@ from experiments import emulation as E  # noqa: E402
 from quiclab import campaign as Q  # noqa: E402
 
 BASE = [[4], [4, 4], [4, 4, 4], [16]]
-GROUPS = {          # clients behind the congested links, slot by slot
-    **dict.fromkeys(("Q1", "Q2", "Q3", "Q4", "Q5", "K1", "C1", "C2", "N4", "N5", "R1"), BASE),
-    "S1": [[8], [8], [8, 8], [8, 8]], "S2": [[8], [8], [8, 8], [8, 8]], "S3": [[8], [8, 8], [8, 8], [8]], "S4": [[8], [8, 8], [8, 8], [8]],
-    "S5": [[4, 4], [16], [4, 4], [16], [4, 4]], "S6": [[], [4, 4], []], "S7": [[4], [4, 4], [4, 4], [15]],
-    "S8": [[4], [4, 6], [1, 3, 6], [13]], "S9": [[3], [3, 4], [3, 4, 6], [13]], "S10": [[1, 1, 1], [6], [1, 1, 1, 13], [1, 1, 1]],
-    "S11": [[4], [4, 6], [3, 4, 6], [6]], "S12": [[3], [3, 6], [3, 4], [3, 4, 6]], "N1": [[]], "N2": [[]], "N3": [[1] * 8, [1] * 8]}
+ALL3, NB, LINES = [3, 4, 6], [13], [1, 1, 1]
+GROUPS = {          # clients behind the congested links, slot by slot, three rounds
+    **dict.fromkeys(("Q1", "Q2", "Q3", "Q4", "Q5", "K1", "C1", "C2", "N4", "N5", "R1"), BASE * 3),
+    "S1": [[8], [8], [8, 8], [8, 8]] * 3, "S2": [[8], [8], [8, 8], [8, 8]] * 3, "S3": [[8], [8, 8], [8, 8], [8]] * 3, "S4": [[8], [8, 8], [8, 8], [8]] * 3,
+    "S5": [[4, 4], [16], [4, 4], [16], [4, 4]] * 3, "S6": [[], [4, 4], []] * 3,
+    "S7": [[4], [4, 4], [4, 4], [15], *([4], [4, 4], [3, 4], [15]) * 2],                         # from the second round on one client is gone
+    "S8": [[4], [4, 6], [1, 3, 6], NB, [6], [3, 6], [1, 3, 4], NB, [3], [3, 4], [1, 4, 6], NB],
+    "S9": [[3], [3, 4], ALL3, NB, [4], [4, 6], ALL3, NB, [6], [3, 6], ALL3, NB],
+    "S10": [LINES, [6], [*LINES, 13], LINES, LINES, [3], [*LINES, 13], LINES, LINES, [4], [*LINES, 13], LINES],
+    "S11": [[4], [4, 6], ALL3, [6], [6], [3, 6], ALL3, [3], [3], [3, 4], ALL3, [4]],
+    "S12": [[3], [3, 6], [3, 4], ALL3, [4], [3, 4], [4, 6], ALL3, [6], [4, 6], [3, 6], ALL3], "N1": [[]], "N2": [[]], "N3": [[1] * 8] * 6}
 RECIPE = {**dict.fromkeys(("Q1", "Q2", "Q3", "Q4", "Q5", "K1", "C1", "C2", "R1", "S2", "S3", "S7", "S10"), (1.1, 12)),
           **dict.fromkeys(("S1", "S4", "S5", "S8", "S9", "S12"), (0, 3)), "S11": (0, 0.6), "N4": (1.2, 0), "N5": (1.2, 0), "S6": (1.1, 12)}
 QUEUE = {"Q2": "codel", "Q3": "fq_codel", "Q4": "pie", "Q5": "red", "S2": "red", "S3": "codel", "S4": "pie", "S6": "red", "S7": "codel", "S11": "fq_codel",
@@ -75,7 +80,7 @@ def test_the_list(plans):
     assert set(plans[1]) == set(GROUPS) and len(plans[1]) == 26
     assert sum(len(E.plans(seed)) for seed in range(1, 12)) == 170
     assert [k for k, p in plans[1].items() if p.info["role"] == "development"] == ["S1", "S5", "S8", "S11", "N1", "N4"]
-    assert {k: p.scenario["duration_s"] for k, p in plans[1].items() if p.scenario["duration_s"] != 180} == {"S2": 220, "S5": 220, "S7": 205}
+    assert {k: p.scenario["duration_s"] for k, p in plans[1].items() if p.scenario["duration_s"] != 580} == {"S2": 620, "S5": 725, "S7": 640, "N3": 360}
 
 
 @pytest.mark.parametrize("name", GROUPS)
@@ -116,16 +121,16 @@ def test_the_planned_links_are_the_congested_ones(plans, name):
                 assert e["bandwidth_mbps"] in (10, 12)
         assert all(v == pytest.approx(0.15, abs=0.001) for v in extra.values()) and len(extra) == (5 if name == "N1" else 0)
         return
-    gone = {e["subscriber"] for e in p.scenario["events"] if e["type"] == "leave"}
+    left = {e["subscriber"]: e["at_s"] for e in p.scenario["events"] if e["type"] == "leave"}
     floor, per_flow = RECIPE[name]
     seen = Counter()
     for e in p.scenario["events"]:
-        if e["type"] not in ("bursts", "flow") or name == "S6" and not e["id"].startswith("C-"):
+        if e["type"] not in ("bursts", "flow") or name == "S6" and not e["id"].startswith("C"):
             continue
         x = hop(p, e)
         seconds = e["duration_s"] if e["type"] == "flow" else e["bursts"][0]["duration_s"]
         slot = next(s for s in p.expect if s["start_s"] - 1e-6 <= e["at_s"] and e["at_s"] + seconds <= s["end_s"] + 1e-6)
-        assert set(slot["links"]["->".join(x)]) == set(links[x]) - (gone if slot["event"] == "D" else set())
+        assert set(slot["links"]["->".join(x)]) == set(links[x]) - {c for c, at in left.items() if at < slot["start_s"]}
         seen[slot["event"], x, e["type"]] += e["parallel"] if e["type"] == "flow" else 1
         if e["type"] == "bursts":
             load = calm(p, x) + e["bursts"][0]["rate_mbps"] * UDP_WIRE + video(p, links[x], lowest=True)
@@ -135,7 +140,7 @@ def test_the_planned_links_are_the_congested_ones(plans, name):
         for x in slot["links"]:
             x = tuple(x.split("->"))
             if x[1] in E.PHONES:
-                assert lines[f"{slot['event']}-{x[1]}"] == (1.5 if slot["event"] == "D" else 0.7)
+                assert lines[f"{slot['event']}-{x[1]}"] == (1.5 if slot["event"][0] == "D" else 0.7)
             else:
                 assert seen[slot["event"], x, "bursts"] == (floor > 0)
                 assert seen[slot["event"], x, "flow"] == (max(1, round(mbps[x] / per_flow)) if per_flow else 0)
@@ -147,7 +152,7 @@ def test_calm_gaps(plans, name):
     if name in ("N1", "N2"):
         return
     slots = sorted((e["start_s"], e["end_s"]) for e in (*p.expect, *p.info.get("open", [])))
-    assert slots[0][0] >= 20 and all(b[0] - a[1] >= 17 for a, b in zip(slots, slots[1:])) and slots[-1][1] <= p.scenario["duration_s"] - 17
+    assert slots[0][0] >= 20 and all(b[0] - a[1] >= 25 for a, b in zip(slots, slots[1:])) and slots[-1][1] <= p.scenario["duration_s"] - 22
     for c in p.topology["subscribers"]:
         busy = 0
         for e in p.expect:
@@ -157,6 +162,21 @@ def test_calm_gaps(plans, name):
                            and e["start_s"] <= v["at_s"] < e["end_s"]]
                     busy += e["end_s"] - min(own, default=e["start_s"]) + 9
         assert 1 - busy / p.scenario["duration_s"] >= 0.39
+
+
+def test_the_rounds_congest_other_links(plans):
+    """No round of a scenario is like another one, but for those in which every link takes part each time"""
+    for name, p in plans[1].items():
+        if name in ("N1", "N2", "N3"):
+            continue
+        rounds = {}
+        for e in p.expect:
+            rounds.setdefault(e["event"][1:], []).append((e["event"][0], frozenset(e["links"])))
+        assert list(rounds) == ["1", "2", "3"]
+        assert rounds["1"] != rounds["2"] != rounds["3"]
+        used = {x for r in rounds.values() for _, links in r for x in links}
+        assert used == {"->".join(x) for x in limits(p)} - ({f"r0->{x}" for x in E.PHONES} if name in ("S9", "S11", "S12") else {"r0->core"} if name == "S6" else set()) - (
+            {"r0->nb"} if name in ("S11", "S12") else set())
 
 
 def test_controllers_qualities_and_delays_are_not_the_same_thing(plans):
@@ -208,8 +228,8 @@ def test_impairments_membership_and_queues_of_single_stories(plans):
     assert [len(s7[t]) for t in s7] == [2, 1, 1] and {e["subscriber"][:2] for e in s7["join"]} == {"l3", "l4"}
     joins = [e for e in some["S2"].scenario["events"] if e["type"] == "join"]
     assert Counter(e["subscriber"][:2] for e in joins) == {"p1": 4, "p2": 4} and joins[0]["at_s"] == 12 and joins[-1]["at_s"] == 40
-    late = {x["event"]: x for x in some["S4"].expect}["C"]
-    p2 = [e for e in some["S4"].scenario["events"] if e.get("id", "").startswith("C-p2")]
+    late = {x["event"]: x for x in some["S4"].expect}["C1"]
+    p2 = [e for e in some["S4"].scenario["events"] if e.get("id", "").startswith("C1-p2")]
     assert all(e["at_s"] == pytest.approx(late["start_s"] + 10) and e["duration_s"] == 15 for e in p2)
 
 
@@ -220,3 +240,19 @@ def test_the_copa_pairs_differ_in_one_thing():
     a, b = (p.topology["publishers"]["pub"] for p in (plain, standing))
     assert b == a | {"copa_rtt_standing": True}
     assert all("jitter_ms" in x["forward"] for x in jitter.scenario["links"] if x["to"] in jitter.topology["subscribers"])
+
+
+def test_the_runs_with_fixed_quality_are_the_same_but_for_that():
+    main = {p.name.split("-", 1)[1]: p for p in E.plans(2)}
+    fixed = E.plans(2, test="fixed")
+    assert [p.name.split("-")[0] for p in fixed] == [f"{x}fixed" for x in ("Q1", "Q2", "Q3", "Q4", "Q5", "S8", "S11", "N5")]
+    recipes = set()
+    for p in fixed:
+        twin = main[p.name.split("-", 1)[1]]
+        assert p.scenario == twin.scenario and p.expect == twin.expect
+        servers = [{k: v for k, v in x.items() if k != "abr"} for x in p.topology["publishers"].values()]
+        assert servers == [{k: v for k, v in x.items() if k != "abr"} for x in twin.topology["publishers"].values()]
+        assert {x["abr"]["mode"] for x in p.topology["publishers"].values()} == {"fixed"}
+        assert {x["abr"]["mode"] for x in twin.topology["publishers"].values()} == {"full"}
+        recipes |= {e["type"] for e in p.scenario["events"] if e["at_s"] > 15}
+    assert {"flow", "bursts", "link"} <= recipes                     # greedy TCP, UDP, a line whose rate falls

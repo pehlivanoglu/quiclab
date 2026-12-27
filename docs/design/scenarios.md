@@ -3,22 +3,24 @@
 > **Status, 26 December 2026.** Approved by the user: the sources (section 12), the ladder with 10 Mb/s on some large screens, keyframes of 4 x a normal frame (first 5 x, changed by the user the same day), RED at 30 / 100 ms, the topologies with the 10 Mb/s clients (section 3), the emulation scenarios (section 5), and the simulation (section 6). The code is in `experiments/emulation.py` and `experiments/simulation.py`, with the common parts in `experiments/parts.py`; `tests/unit/test_emulation_suite.py` and `test_simulation_suite.py` check it against this page.
 
 
-**Use 26 emulation configurations and 6 simulation scenarios.** The 26 are 8 matched runs around one base story, 12 further stories, 5 controls with a known answer and 1 separate robustness case. With 10 repetitions for the matched runs and 5 for the rest, this is **170 runs and about 12.9 testbed hours** (run length plus an assumed 1.5 minutes of overhead). Small named scenario lists are normal in this field: the IETF test document for interactive media has eight basic cases ([RFC 8867](https://www.rfc-editor.org/rfc/rfc8867.txt)), and its wireless companion groups correlated factors into categories instead of testing each one alone ([RFC 8869](https://www.rfc-editor.org/rfc/rfc8869.txt)). Stories show that a method works under realistic conditions, but they do not show which factor caused a result. That is why the queue, the keyframe timing and the controller are also tested in matched sets. The largest open risk is bitrate adaptation: when the video backs off, congestion can end by itself, above all behind CoDel, PIE, RED and fq_codel. A short pilot must settle this before the campaign. No design guarantees acceptance; this one answers the objections we could find in published critiques.
+**Use 26 emulation configurations and 6 simulation scenarios.** The 26 are 8 matched runs around one base story, 12 further stories, 5 controls with a known answer and 1 separate robustness case. With 10 repetitions for the matched runs and 5 for the rest, this is **170 runs and about 29 testbed hours** (run length plus 35 s). Small named scenario lists are normal in this field: the IETF test document for interactive media has eight basic cases ([RFC 8867](https://www.rfc-editor.org/rfc/rfc8867.txt)), and its wireless companion groups correlated factors into categories instead of testing each one alone ([RFC 8869](https://www.rfc-editor.org/rfc/rfc8869.txt)). Stories show that a method works under realistic conditions, but they do not show which factor caused a result. That is why the queue, the keyframe timing and the controller are also tested in matched sets. The largest open risk is bitrate adaptation: when the video backs off, congestion can end by itself, above all behind CoDel, PIE, RED and fq_codel. A short pilot must settle this before the campaign. No design guarantees acceptance; this one answers the objections we could find in published critiques.
 
 **How to read the evidence labels.** A link is a source whose relevant part was read and checked a second time; section 12 says how far each one can be used in the paper. **[own]** is our own measurement (pilot and audit runs, fixed video bitrates). **[A]** is an assumption.
 
-## 1. The total is 170 runs and 12.9 hours
+**Changed on 26 December 2026 (user):** 12 congestions per run instead of 4, in three rounds, and at least 25 s between them instead of 17 s (section 4, the common clock). The emulation table names the links of the first round.
+
+## 1. The total is 170 runs and 29 hours
 
 | Block | Configurations | Repetitions | Runs | Hours |
 |---|---|---|---|---|
-| Matched sets around the base story (Q1-Q5, K1, C1, C2) | 8 | 10 | 80 | 6.0 |
-| Other stories (S1-S12) | 12 | 5 | 60 | 4.6 |
-| Known-answer controls (N1-N5) | 5 | 5 | 25 | 1.9 |
-| Robustness, reported apart (R1) | 1 | 5 | 5 | 0.4 |
-| **Emulation total** | **26** | | **170** | **12.9** |
+| Matched sets around the base story (Q1-Q5, K1, C1, C2) | 8 | 10 | 80 | 13.7 |
+| Other stories (S1-S12) | 12 | 5 | 60 | 10.6 |
+| Known-answer controls (N1-N5) | 5 | 5 | 25 | 4.0 |
+| Robustness, reported apart (R1) | 1 | 5 | 5 | 0.9 |
+| **Emulation total** | **26** | | **170** | **29** |
 | Simulation (SIM1-SIM6) | 6 | 10 | 60 | not known; needs a timing run |
 
-Check: 8 + 12 + 5 + 1 = 26. The run lengths are 180 s for 23 configurations, 220 s for S2 and S5, and 205 s for S7. That gives 155 x 270 s + 10 x 310 s + 5 x 295 s = 46,425 s = 12.9 h. Runs that fail the health check and are recorded again come on top.
+Check: 8 + 12 + 5 + 1 = 26. The run length is 580 s, but 620 s for S2, 640 s for S7, 725 s for S5 and 360 s for N3. Runs that fail the health check and are recorded again come on top.
 
 ## 2. What was removed, changed and added
 
@@ -30,7 +32,7 @@ Compared with the old design, K8 ([experiment matrix](experiment-matrix.md)). K8
 |---|---|---|
 | Client count | 4, 8, 12, 16, 20 | Fixed at 16. Scale moves to the simulation |
 | Free client bitrate | One fixed rate per client, 2-15 Mb/s | Replaced by the quality ladder |
-| Runs without bitrate adaptation | All except 12 planned twins | Every client adapts now. So there is **no** comparison with and without adaptation |
+| Runs without bitrate adaptation | All except 12 planned twins | Every client adapts now. Eight scenarios (Q1-Q5, S8, S11, N5) run again with fixed quality, suite `emulation-fixed` |
 | BBRv2 and BBRv3 as two levels | Two of four controllers | One "BBR": BBRv3 (user, 26 December 2026) |
 | Path delay above 100 ms, jitter with a standard deviation of 10 ms | Up to 150 ms; 10 ms | User's limit of 100 ms; one jitter level is enough |
 | pfifo of 50 and 100 ms | Two sizes | Always 150 ms |
@@ -52,7 +54,7 @@ Compared with the old design, K8 ([experiment matrix](experiment-matrix.md)). K8
 | Jitter | Two of five profiles, every controller | S10 and N2, 5 ms. Never with Copa outside R1 |
 | Different queues in one run | Its own queue level, "mix" | Only in S9, where each place has its own queue |
 | RED | 15 / 45 ms, drop probability 0.02, limit 150 ms | 30 / 100 ms, 0.1, limit 200 ms |
-| Run length | 600 s | 180-220 s |
+| Run length | 600 s | 580 s (360-725 s) |
 | Repetitions | 2 seeds | 10 for the matched sets, 5 for the rest |
 
 ### Added
@@ -60,7 +62,7 @@ Compared with the old design, K8 ([experiment matrix](experiment-matrix.md)). K8
 | New variable | Values | Where |
 |---|---|---|
 | Quality ladder and highest quality per client | 0.8 / 2 / 5 Mb/s, and 10 Mb/s on some large screens | All runs |
-| Adaptation rule | Down at once, up after three good seconds | All runs |
+| Adaptation rule | From the delay of the frames, at every keyframe ([abr.md](abr.md)) | All runs |
 | Controller assignment | Mixed; one per group; swapped twin | Mixed by default; C1, C2 |
 | Keyframe moment | Same for all, or spread over the second | K1 against Q1 |
 | Links congested at the same moment | 1 to 4, always with different clients | All stories |
@@ -132,7 +134,7 @@ Phones get one queue each because base stations keep separate buffers per user (
 
 Mixed controllers in one service are real. A large CDN picks CUBIC or BBR per connection, and its authors swapped the two client groups to prove that the controller caused the effect ([NSDI 2025](https://ennanzhai.github.io/pub/nsdi25fall-aliccs.pdf)). That is the precedent for our swapped twin.
 
-**Bitrate adaptation (the owner implements it).** Decide once per second, at the keyframe. Go down at once to the highest quality that fits the controller's estimate, or when the sender queue keeps growing. Go up one step only after three good seconds **[A]**. The first rule comes from the MoQ draft; the queue rule follows a production system that asks for a lower bitrate when the queue keeps building ([LiveNet](https://tysong.github.io/files/LiveNet22.pdf)). One warning: live senders often send less than the path allows, so many controllers underestimate the bandwidth ([MoQ transport draft](https://www.ietf.org/archive/id/draft-ietf-moq-transport-14.txt)). Without a small probe, clients can stay stuck at 0.8 Mb/s.
+**Bitrate adaptation.** The rule is in [abr.md](abr.md): decided once per second, at the keyframe, from the delay of the client's own frames; down to what the path delivered, up one step after 3-6 clean seconds. It does not use the controller's estimate. Going down when frames wait follows a production system that asks for a lower bitrate when the queue keeps building ([LiveNet](https://tysong.github.io/files/LiveNet22.pdf)). One warning: live senders often send less than the path allows, so many controllers underestimate the bandwidth ([MoQ transport draft](https://www.ietf.org/archive/id/draft-ietf-moq-transport-14.txt)). That is why the rule goes up by trying.
 
 ### Queues
 
@@ -180,20 +182,24 @@ A share of 15-20 % is close to a normal day, since live streaming is 14 % of fix
 
 ### The common clock
 
-| Slot | Standard run, 180 s | Purpose |
-|---|---|---|
-| A | 20-30 s | Short, usually one link |
-| B | 50-65 s | Medium, usually two links at the same moment |
-| C | 85-120 s | **Long, 35 s**, two or more links |
-| D | 140-155 s | Change of groups |
+A run has three **rounds** of the same four slots: A1, B1, C1, D1, A2, ... D3. The standard run lasts 580 s.
 
-Nothing congests before 20 s. Each repetition moves every slot by a random 0-3 s, so at least 17 s remain between events. The longest congestion we saw lasted 9 s after its event **[own]**, and the clients also need time to climb back. Planned congestion fills at most 46 % of a run. In slot C the links start 2 s apart and stop together, unless the row says otherwise.
+| Slot | Round 1 | Round 2 | Round 3 | Purpose |
+|---|---|---|---|---|
+| A | 20-30 s | 207-217 s | 394-404 s | Short, usually one link |
+| B | 58-73 s | 245-260 s | 432-447 s | Medium, usually two links at the same moment |
+| C | 101-136 s | 288-323 s | 475-510 s | **Long, 35 s**, two or more links |
+| D | 164-179 s | 351-366 s | 538-553 s | Change of groups |
+
+**Every round congests other links** (`turned` in `experiments/parts.py`): each link moves one place on, L1 to L2 to L3 to L4 to L1, P1 and P2 change places, home to venue to office to home, M1 to M2 to M3. Links that carry every group (CORE, NB) and slots with all links stay as they are.
+
+Nothing congests before 20 s. Each repetition moves every slot by a random 0-3 s, so at least 25 s remain between events. The longest congestion we saw lasted 9 s after its event **[own]**, and a client needs up to about 12 s to climb from 0.8 to 5 Mb/s when no attempt fails. In slot C the links start 2 s apart and stop together, unless the row says otherwise.
 
 ## 5. The emulation table
 
-The slots were checked by a script on 26 December 2026: no client ever has two congested links on its path, at least 17 s lie between two events, and every client is calm for at least 39 % of its run even if each congestion lasts 9 s longer than its event.
+The tests check the slots: no client ever has two congested links on its path, at least 25 s lie between two events, and every client is calm for at least 39 % of its run even if each congestion lasts 9 s longer than its event.
 
-Defaults unless a row differs: 16 clients plus `ctrl`, default controller mix, near delays, no jitter, no loss, calm load 60 %, synchronised keyframes, standard clock. "{4}+{4}" means two true groups of four clients. Role: **D** = development, **H** = held out.
+The slots below are those of the first round. Defaults unless a row differs: 16 clients plus `ctrl`, default controller mix, near delays, no jitter, no loss, calm load 60 %, synchronised keyframes, standard clock. "{4}+{4}" means two true groups of four clients. Role: **D** = development, **H** = held out.
 
 ### 5a. Matched sets: one base story, one change at a time (8)
 
@@ -210,19 +216,19 @@ Base story **busy_region_evening**, T1, MIX, video share 29 %. Slot A: L1. Slot 
 | C1 | ..._one_controller_per_group | Controllers | pfifo | L1 Copa, L2 BBR, L3 CUBIC, L4 BBR | Does a method find the link or the controller? | H |
 | C2 | ..._controllers_swapped | Controllers | pfifo | L1 BBR, L2 CUBIC, L3 Copa, L4 BBR | Swapped twin of C1 | H |
 
-In slot C of both C1 and C2, two BBR groups are congested on different links. A method that groups by controller merges them and fails visibly. L4 keeps BBR in both twins on purpose. One story under all queues is needed because otherwise the queue would be confounded with the place where it is used.
+In slot C of the first round of both C1 and C2 (and of the third round of C1), two BBR groups are congested on different links. A method that groups by controller merges them and fails visibly. L4 keeps BBR in both twins on purpose. One story under all queues is needed because otherwise the queue would be confounded with the place where it is used.
 
 ### 5b. Stories (12)
 
 | ID, story name | Topology, links and slots | Event recipe | Path | Queue | Controllers | Video share | Expected groups | What it tests; source; role |
 |---|---|---|---|---|---|---|---|---|
 | **S1** evening_peering_peak | T2. A: P1. B: P2. C: P1+P2. D: P1+P2, P2 starts 4 s later | TCP | Near | pfifo | Mix | 20 % | {8}; {8}; {8}+{8}; {8}, then {8}+{8} | Clean responsive congestion at two ports. [SIGCOMM 2018](https://par.nsf.gov/servlets/purl/10111923). **D** |
-| **S2** derby_night | T2, 100 Mb/s ports. 8 viewers at the start, 8 more join from 12 to 40 s. A 60-70 s: P1. B 90-105: P2. C 125-165: P1+P2. D 185-200: P1+P2. End 220 s | MIX | Near | RED | Mix | 40 % after the joins | {8}; {8}; {8}+{8}; {8}+{8} | Flash crowd, then 40 s of congestion. From under 10,000 to over 1 million viewers in one hour ([survey](https://arxiv.org/pdf/2310.03256)). **H** |
+| **S2** derby_night | T2, 100 Mb/s ports. 8 viewers at the start, 8 more join from 12 to 40 s. The first slot starts at 60 s. A: P1. B: P2. C: P1+P2. D: P1+P2. End 620 s | MIX | Near | RED | Mix | 40 % after the joins | {8}; {8}; {8}+{8}; {8}+{8} | Flash crowd, then repeated congestion. From under 10,000 to over 1 million viewers in one hour ([survey](https://arxiv.org/pdf/2310.03256)). **H** |
 | **S3** overseas_viewers | T2. A: P1. B: P1+P2. C: P1+P2. D: P2 | MIX | **Far** | CoDel | Mix | 20 % | {8}; {8}+{8}; {8}+{8}; {8} | Long and unequal delays inside a group. [IMC 2018](https://people.cs.umass.edu/~phillipa/papers/imc18-final60.pdf). **H** |
-| **S4** cable_evening | T2 as two cable segments. A: P2. B: P1+P2. C: P1 85-120 s, P2 only 95-110 s. D: P1 | TCP | Near | PIE | Mix | 20 % | {8}; {8}+{8}; {8}, {8}+{8}, {8}; {8} | A group appears and disappears beside a lasting one. PIE in the downstream direction is an assumption **[A]**: [RFC 8034](https://www.rfc-editor.org/rfc/rfc8034.txt) names it for the modem and names no algorithm for the operator's side. **H** |
-| **S5** travelling_bottleneck | T1. 20-35 s: L1+L2. 55-70: CORE. 90-125: L3+L4. 145-160: CORE. 180-195: L1+L3. End 220 s | TCP | **Far** | pfifo | Mix | 29 % | {4}+{4}; {16}; {4}+{4}; {16}; {4}+{4} | Clients change groups. A shifting bottleneck was used in [INFOCOM 2016](https://web-backend.simula.no/sites/default/files/publications/files/infocom2016-web_0.pdf). **D** |
+| **S4** cable_evening | T2 as two cable segments. A: P2. B: P1+P2. C: P1 for 35 s, P2 only for the 15 s in the middle. D: P1 | TCP | Near | PIE | Mix | 20 % | {8}; {8}+{8}; {8}, {8}+{8}, {8}; {8} | A group appears and disappears beside a lasting one. PIE in the downstream direction is an assumption **[A]**: [RFC 8034](https://www.rfc-editor.org/rfc/rfc8034.txt) names it for the modem and names no algorithm for the operator's side. **H** |
+| **S5** travelling_bottleneck | T1. Five slots per round, so 15 congestions. A (15 s): L1+L2. B: CORE. C: L3+L4. D: CORE. E (15 s): L1+L3. End 725 s | TCP | **Far** | pfifo | Mix | 29 % | {4}+{4}; {16}; {4}+{4}; {16}; {4}+{4} | Clients change groups. A shifting bottleneck was used in [INFOCOM 2016](https://web-backend.simula.no/sites/default/files/publications/files/infocom2016-web_0.pdf). **D** |
 | **S6** ordinary_weekday | T1, core 400 and leaves 100. A: all leaves at 85 %. B: L2 at 100 %. C: L1+L3. D: core at 85 % | A, B, D: Poisson UDP to the stated load with top-quality video. C: MIX | Near | RED | Mix | 15 % | None or few; open; {4}+{4}; none or few | Mild load, the important range of levels ([Difficulties in Simulating the Internet](https://www.icir.org/floyd/papers/simulate_2001.pdf)). 85 % is the "high" level of the TCP suite. **H** |
-| **S7** half_time_break | T1, 14 viewers at the start. A 20-30 s: L1. B 50-85: L1+L2; one L1 viewer leaves at 62, one L2 viewer pauses 70-75. New viewers join L3 at 90 and L4 at 92. C 110-145: L3+L4. D 165-180: CORE. End 205 s | MIX | Near | CoDel | Mix; the new viewers complete it | 29 % | {4}; {4}+{4}, then {3}+{4}, briefly {3}+{3}; {4}+{4}; {15} | Changing membership. Short visits are real ([IMC 2004](https://conferences.sigcomm.org/imc/2004/papers/p41-sripanidkulchai.pdf)); pause is RFC 8867 case 5.8. **H** |
+| **S7** half_time_break | T1, 14 viewers at the start. A: L1. B (35 s): L1+L2. C: L3+L4. D: CORE. In the first round one L1 viewer leaves 12 s after the start of B, one L2 viewer pauses for 5 s, and new viewers join L3 and L4 20 and 18 s before C. End 640 s | MIX | Near | CoDel | Mix; the new viewers complete it | 29 % | {4}; {4}+{4}, then {3}+{4}, briefly {3}+{3}; {4}+{4}; {15} | Changing membership. Short visits are real ([IMC 2004](https://conferences.sigcomm.org/imc/2004/papers/p41-sripanidkulchai.pdf)); pause is RFC 8867 case 5.8. **H** |
 | **S8** family_and_sports_bar | T3. A: H. B: H+V. C: V+O+M1 (M1 falls from 12 to 0.7 Mb/s). D: NB | TCP; M1 by its rate | Near | pfifo | Mix | 38-44 % | {4}; {4}+{6}; {6}+{3}+{1}; {13} | Uneven groups beside a single client; a small group later becomes part of a large one. [New Zealand 2025](https://www.comcom.govt.nz/assets/Uploads/Measuring-Broadband-New-Zealand-Report-24-June-2025.pdf) for the home line. **D** |
 | **S9** mixed_neighbourhood | T3. A: O. B: H+O. C: H+V+O. D: NB | TCP | Near | H PIE, O RED, all others pfifo | Mix | 38-44 % | {3}; {4}+{3}; {4}+{6}+{3}; {13} | Different queues at the same moment. Places follow [RFC 8034](https://www.rfc-editor.org/rfc/rfc8034.txt) and [RFC 7567](https://www.rfc-editor.org/rfc/rfc7567.txt). **H** |
 | **S10** train_commuters | T3. A: M1+M2+M3 fall to 0.7 Mb/s. B: V. C: NB+M1+M2+M3 (phones at 0.7). D: M1+M2+M3 dip to 1.5 Mb/s | V and NB: MIX; phones by their rate | Near; jitter on V and the phones: standard deviation 5 ms, cut at 15 ms | pfifo | **BBR and CUBIC only**, as equal as the group size allows | 18-44 % | {1}+{1}+{1}; {6}; {13}+{1}+{1}+{1}; short {1}+{1}+{1} | **Same moment, no shared queue, and different levels at once.** A method that puts everything congested together into one group fails. Rate drops above 10 x exist ([Zhuge](https://chensun-me.github.io/papers/zhuge-sigcomm22.pdf)); jitter from [RFC 8868](https://www.rfc-editor.org/rfc/rfc8868.txt); the 0.7 and 1.5 Mb/s are [A]. **H** |
@@ -235,7 +241,7 @@ In slot C of both C1 and C2, two BBR groups are congested on different links. A 
 |---|---|---|---|
 | **N1** quiet_evening | T1, pfifo, mix, near. Leaves and core move between 60 and 75 % load (Poisson UDP), synchronised keyframes | No congestion, no alarm, no group | D |
 | **N2** noisy_air | T3, pfifo, near, 60 % load. V: jitter 5 ms, BBR and CUBIC only. H and O: 0.5 % loss, BBR and Copa only. Phones: rate steps from 12 to 10 Mb/s and back (at 8 Mb/s the load would reach 90 %), BBR only | Any late frames are **not** caused by the network. No group | H |
-| **N3** route_change | T2, pfifo, mix, near, 60 % load. All 8 clients of P1 get +60 ms for 10 s, later +120 ms for 10 s, at the same moment. Later 4 clients of each port get +120 ms | +60 ms is ambiguous, +120 ms is labelled late, but never "network". No group, although delays rise together | H |
+| **N3** route_change | T2, pfifo, mix, near, 60 % load. All 8 clients of P1 get +60 ms for 10 s, later +120 ms for 10 s, at the same moment. Later 4 clients of each port get +120 ms. Three rounds; P1 and P2 change places. End 360 s | +60 ms is ambiguous, +120 ms is labelled late, but never "network". No group, although delays rise together | H |
 | **N4** planned_overload_pfifo | T1 with base slots, UDP120, **calm background UDP only**, pfifo, **all BBR**, near | Every client behind the link is congested by the network. Also the bridge to the simulation | D |
 | **N5** planned_overload_pie | As N4, but PIE, and BBR and CUBIC half and half in each group | Same. PIE with CUBIC is where our cause rule was weakest **[own]** | H |
 
@@ -267,12 +273,12 @@ So all six scenarios use one server, **BBR only** and **UDP background only**. T
 | Leaf capacity | Video at top quality / 0.45, at least 12 Mb/s. So the video share is 45 % on every leaf, whatever its size **[A]** |
 | Region capacity | Sum of its leaves, as in T1 and T3 |
 | Load | Calm 60 %. Events use UDP120: Poisson UDP, floor load 120 %. In our tests this level congested every client (81-95 % with RED) **[own]** |
-| Paths, clock | Near delays; 180 s with slots A 20-30, B 50-65, C 85-120, D 140-155 s |
+| Paths, clock | Near delays; three rounds as in the emulation, 580 s. **SIM4 and SIM5 have only the first round, 205 s**: 1000 clients need about 0.1 MB per client and second, and 45 GB is the limit |
 | Repetitions | 10 seeds, 60 runs in total |
 
 ### The six scenarios
 
-Numbers in braces are group sizes. "Region" is an upper link, "leaf" a lower one.
+The table shows the first round; in rounds 2 and 3 other leaves are congested (`CITY_SLOTS` in the code; in SIM6 the leaves of A and D and the 20 lines change). Numbers in braces are group sizes. "Region" is an upper link, "leaf" a lower one.
 
 | ID, name | Levels | Clients and links | Slot A | Slot B | Slot C | Slot D | Queue | Question |
 |---|---|---|---|---|---|---|---|---|
@@ -287,9 +293,9 @@ In slot D of SIM2 to SIM5 a whole region and single leaves of **other** regions 
 
 In slot C the links start 0, 2 or 4 s after the slot, in turn, and stop together, as in the emulation. The private lines all fall at the start of their slot. The plans are in `experiments/simulation.py`.
 
-SIM2 to SIM4 keep the same shape, number of groups and share of clients. Only the size changes, so the curve shows the effect of scale alone.
+SIM2 to SIM4 keep the same shape, number of groups and share of clients. Only the size changes, so the curve shows the effect of scale alone. Compare SIM4 with the first round of SIM2 and SIM3.
 
-Leaf sizes: city R1 2, 4, 8, 12, 22 and R2 3, 6, 10, 15, 18 (x 1, 3, 10). SIM5: R1 2, 4, 8, 12, 20, 34; R2 2, 3, 5, 9, 14, 22, 33, 52; R3 3, 4, 6, 8, 12, 17, 24, 32, 42, 52; R4 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 48, 55; R5 2, 4, 6, 8, 11, 14, 18, 22, 27, 32, 37, 42, 46, 51. All sizes are assumptions **[A]**. A script checked the sums, the groups and the rule of one congested link per client; even with 9 s added to every event, each client of SIM2 to SIM6 is calm for at least 62 % of the run (48 % for the 20 private lines of SIM6 that also suffer in slot D).
+Leaf sizes: city R1 2, 4, 8, 12, 22 and R2 3, 6, 10, 15, 18 (x 1, 3, 10). SIM5: R1 2, 4, 8, 12, 20, 34; R2 2, 3, 5, 9, 14, 22, 33, 52; R3 3, 4, 6, 8, 12, 17, 24, 32, 42, 52; R4 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 48, 55; R5 2, 4, 6, 8, 11, 14, 18, 22, 27, 32, 37, 42, 46, 51. All sizes are assumptions **[A]**. A script checked the sums, the groups and the rule of one congested link per client; even with 9 s added to every event, each client of SIM2 to SIM6 is calm for at least 60 % of the run (48 % for the 20 private lines of SIM6 that also suffer in slot D).
 
 ### The bridge comes first
 
@@ -380,7 +386,7 @@ fq_codel is missing in T2 on purpose, because we found no source for it at a pee
 | Decision | Recommendation |
 |---|---|
 | BBR version | **Decided on 26 December 2026: BBRv3 for all video.** Name the background TCP's BBR separately |
-| Adaptation rule and up-probe | Down at once, up after three good seconds. Freeze after the pilot |
+| Adaptation rule | **Decided on 26 December 2026** ([abr.md](abr.md)). Freeze its values after the pilot |
 | PIE target | Keep 15 ms, so that one value holds everywhere |
 | Mixed controllers | One server process per controller at the same site. It needs no change to the sender, but keyframes must stay aligned |
 | Cause: do "recovering" and "slow sender" count as congestion? | Keep network-caused as the main result and show the others beside it |
@@ -398,7 +404,7 @@ Q1-Q5, S4, S10, S12 and S6 are held-out scenarios, so the pilot may only change 
 | **Does congestion survive adaptation?** | Q1-Q5 | Planned clients are congested in most of slot C under pfifo, CoDel, PIE and RED | Raise the floor load to 120 %, then 130 %, for all five queues together |
 | **Copa behind CoDel, PIE and RED** | Same runs | Copa clients are calm outside events and are not starved. We found no good source for this | Keep Copa and report it, or move Copa with that queue to robustness |
 | CUBIC with RED | Q5 | Calm between events. In the old pilot, with 15 / 45 ms, an 8 Mb/s client was congested for 66 of 92 s **[own]** | Ask the user: other RED values, or CUBIC with RED only in robustness |
-| Return to top quality | Q1, S1 | Clients climb back within the 17 s gap | Add the up-probe or lengthen the gaps |
+| Return to top quality | Q1, S1 | Clients climb back within the 25 s gap (`abr-recovery.csv`) | Shorter waits, or longer gaps |
 | Common keyframes at 4 x size | N1, S8 | In calm times no client is labelled congested, with the 10 Mb/s client in the home too | Fewer large screens behind that link |
 | Calm part | N1 | No congestion; web transfers do not make label-long queues | Smaller or paced web transfers |
 | TCP recipe | S1, S4, S12 | S1 congests clearly. S4 and S12 may be short | More flows, one count for all TCP rows |
@@ -466,8 +472,8 @@ The part we rely on was read in every source on 26 December 2026, for papers in 
 | No CUBIC with loss, no Copa with jitter in the main set | Met: only in R1 |
 | No client behind two congested links at once | Met by plan: the core is never congested together with a leaf. The recording must confirm it |
 | Two or more links at once, and 30 s or more | Met in all stories and matched runs |
-| Next event only after the previous congestion | Gaps of at least 17 s. In S4 the second link overlaps inside one planned event, on purpose |
-| First 10 s calm; runs of 3-6 minutes | Met: first event at 20 s; 180-220 s |
+| Next event only after the previous congestion | Gaps of at least 25 s. In S4 the second link overlaps inside one planned event, on purpose |
+| First 10 s calm; runs of 3-6 minutes | First event at 20 s. Runs are longer now, about 10 minutes, for 12 congestions (user, 26 December 2026) |
 | No cell as one shared queue | Met |
 
 ## Conclusion
