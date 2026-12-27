@@ -10,6 +10,7 @@ from pathlib import Path
 import random
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from typing import get_args
@@ -201,19 +202,22 @@ def test_old_frames_are_cancelled_on_a_narrow_lossy_link(cc, tmp_path):
     assert given_up and len(drops) > 20
     assert all(first[i] + offset - produced[i] < 520_000 for i in first)
     assert not set(given_up) & set(first), "a cancelled frame was sent"
-    assert all(500_000 < int(r["age_us"]) < 520_000 and r["stream"] in stream for r in given_up.values())
-    # once every byte of a frame has left, nothing of it is sent again after the limit
+    assert all(500_000 <= int(r["age_us"]) < 520_000 and r["stream"] in stream for r in given_up.values())
+    # once every byte of a frame has left, lost bytes are sent again until it is 600 ms old, not later
+    assert all(int(r["age_us"]) >= 600_000 for r in drops if r["sent"] == "1")
     whole = {}
     seen = {}
     for r in rows(tmp_path / "s" / "c-pkts.csv"):
         for s in filter(None, r["streams"].split(";")):
             if s in stream:
                 i, t = stream[s], int(r["send_mono_us"])
-                assert i not in whole or t < max(whole[i] + offset, produced[i] + 500_000) + 20_000, f"frame {i} resent late"
+                assert i not in whole or t < max(whole[i] + offset, produced[i] + 600_000) + 20_000, f"frame {i} resent late"
                 seen[i] = seen.get(i, 0) + int(r["size"])
                 if i not in whole and seen[i] >= size[i] * 1.05 + 60:
                     whole[i] = t
-    assert lost and lost <= set(first), "with 1 % loss some frames lose a packet after the limit"
+    assert lost <= set(first)
+    # with 1 % loss some frames lose a packet and are too old to send again: about 150 with Copa, only 0-10 with the others
+    assert lost or cc != "copa", "no frame was given up after it had left"
     # each frame counts by itself: frames after a cancelled one in the same second are still sent
     assert any(i + 1 in received and (i + 1) % 30 for i in set(given_up) | lost)
     produced_all = set(size)
@@ -267,3 +271,57 @@ def test_the_player_goes_on_when_frames_were_cancelled_before_the_first_one_was_
     late = [int(r["buffer_ms"]) for r in play if int(r["t_us"]) > int(play[-1]["t_us"]) - 2_000_000]
     assert min(late) > 200, f"buffer {late}"
     assert abs(int(play[-1]["skipped_frames"]) - len(missing)) <= 3
+
+
+@pytest.mark.parametrize("cc", ["bbr3", "copa", "cubic"])
+def test_the_bitrate_goes_down_on_a_slower_link(cc):
+    """15 Mb/s, then 3 Mb/s for 6 s, then 15: the logs follow the rule (quiclab/abr_log.py) and agree with the client's.
+    The logs are in memory, as in a campaign: writing them to a busy disk stopped the server for up to 0.7 s"""
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
+        _slower_link(cc, Path(folder))
+
+
+def _slower_link(cc, tmp_path):
+    import pandas as pd
+
+    from quiclab import abr_log
+    from quiclab.config.schema import AbrConfig, PublisherConfig, SubscriberConfig
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = PublisherConfig(cc_algo=cc, ladder_kbps=[800, 2000, 5000], abr=AbrConfig(mode="full"))
+    log = (tmp_path / "server.log").open("w")
+    server = subprocess.Popen([str(SERVER), "--host=127.0.0.1", f"--port={port}", f"--cc={cc}", "--ladder_kbps=800,2000,5000", "--abr=full",
+                               f"--abr_params={config.abr.text()}", f"--out_dir={tmp_path / 's'}", "--logtostderr=1"], stdout=log, stderr=log)
+    link = Link(port, 15, 0)
+    try:
+        time.sleep(1)
+        link.start()
+        for at, mbps in ((5, 3), (11, 15)):
+            threading.Timer(at, lambda mbps=mbps: setattr(link, "rate", mbps * 1e6 / 8)).start()
+        subprocess.run([str(CLIENT), "--host=127.0.0.1", f"--port={link.port}", "--id=c", "--duration_s=20", "--rate_kbps=5000", "--start_kbps=2000",
+                        f"--out_dir={tmp_path / 'c'}"], check=True, timeout=35, capture_output=True)
+    finally:
+        link.on = False
+        server.terminate()
+        server.wait(timeout=10)
+        log.close()
+    pub = tmp_path / "s"
+    assert abr_log.faults(pub, "c", config, SubscriberConfig(connects_to="p", rate_kbps=5000, start_kbps=2000)) == []
+    f, steps = abr_log.frames(pub, "c"), abr_log.boundaries(pub, "c")
+    print(steps[["boundary", "state", "row", "action", "new_kbps", "r_kbps", "d_us"]].to_string())
+    assert f.rate_kbps.iloc[0] == 2000 and {"UP", "DOWN"} <= set(steps.action.replace("FAILED_UP", "DOWN"))
+    slow = steps[steps.action.isin(["DOWN", "FAILED_UP"])]
+    assert (slow.r_kbps[slow.r_kbps > 0] < 3300).all()                  # R sees the link, not more
+    # a frame is acknowledged once it is there, about one way later
+    got = pd.read_csv(tmp_path / "c" / "c-frames.csv").set_index("index").recv_us
+    both = f.join(got, how="inner")
+    wait = both.acked_us - both.recv_us
+    assert both.acked_us.notna().mean() > 0.95 and wait.dropna().between(-1000, 60_000).mean() > 0.98, wait.describe()
+    # the same frames as in the older logs
+    sent, drops = pd.read_csv(pub / "c-frames.csv").set_index("index"), pd.read_csv(pub / "c-drops.csv")
+    assert list(f.index) == list(sent.index) and (f["size"] == sent["size"]).all()
+    assert set(drops["index"]) == set(f.index[f.dropped_us.notna()])
+    # bytes in the tick log: what was acknowledged, once
+    ticks = pd.read_csv(pub / "c-abrticks.csv")
+    assert 0.9 < ticks.acked_bytes.iloc[-1] / f["size"][f.acked_us.notna()].sum() < 1.1 and ticks.acked_bytes.is_monotonic_increasing

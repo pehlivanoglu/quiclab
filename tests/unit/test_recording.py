@@ -67,6 +67,10 @@ def make(run, holes=(), lost=0, reasons=""):
         write(f"publishers/pub/{s}-frames.csv", "index,send_us,size,stream", frames)
         write(f"publishers/pub/{s}-drops.csv", "index", [])
         write(f"publishers/pub/{s}-cc.csv", "cc", [("cubic",)])
+        write(f"publishers/pub/{s}-abrframes.csv", "index,gop,keyframe,rate_kbps,size,ready_us,first_sent_us,acked_us,dropped_us,reason",
+              [(k, k // 30, int(k % 30 == 0), 1000, size, at, at + 1000, at + 50000, "", "") for k, at, size, _ in frames])
+        write(f"publishers/pub/{s}-abr.csv", "boundary,state,action,old_kbps,new_kbps,wait_gops", [(k, "clean", "STAY", 1000, 1000, 4) for k in range(1, end)])
+        write(f"publishers/pub/{s}-abrticks.csv", "x", [])
         for x in ("acks", "applimited", "pktacks"):
             write(f"publishers/pub/{s}-{x}.csv", "x", [])
         write(f"clients/{s}-frames.csv", "index,recv_us", [f[:2] for f in frames])
@@ -123,7 +127,7 @@ def test_fault(tmp_path, kw, text):
     ("qdiscs.txt", "noqueue 0: root refcnt 2", "netem 10: root refcnt 2 limit 1000 delay 5ms", "pub -> r: delay is 5.0, planned 0"),
     ("publishers/pub/a1-cc.csv", "cubic", "bbr2", "a1: congestion control bbr2, planned cubic"),
     ("publishers/pub/a1-cc.csv", "cubic\n", "", "a1: congestion control (none), planned cubic"),
-    ("publishers/pub/a1-frames.csv", ",4167,", ",2000,", "a1: video of 480 kb/s, planned 1000"),
+    ("publishers/pub/a1-abrframes.csv", ",4167,", ",2000,", "a1: video of 480 kb/s, its renditions make 1000"),
     ("publishers/pub/a2-frames.csv", "0,1000000,4167,0\n", "0,1000000,4167,0\n5000,2000000,4167,7\n", "a2: 1 frame(s) neither arrived nor cancelled, first 5000"),
     ("publishers/pub/a2-frames.csv", "0,1000000,4167,0\n", "0,1000000,4167,0\n5000,48000000,4167,7\n", ""),   # 4 s before a2 leaves: may be under way
     ("publishers/pub/a2-frames.csv", "0,1000000,4167,0\n", "0,1000000,4167,0\n5000,2000000,4167,5880\n", ""),   # old, but its last packet left at 49 s

@@ -13,6 +13,8 @@ Rules (docs/design/detector-scoring.md):
   - a later alarm in the congestion does not count as found, and is not a false alarm either
   - false alarm: a new alarm in clear time; not between t_rise and the label's start, nor up to 0.5 s after the end
   - chance: the share found when the client's alarms are shifted in time (mean over 30 shifts)
+  - a congestion that starts within 3 s after its client went up a quality is marked after_up: the sender itself may have caused
+    it. All measures leave those out; `congestions_all` and `found_all` are with them (user, 2026-12-26)
   - repeated runs of a configuration (name-r1, name-r2) are added up; the summary is the mean over configurations
 """
 from __future__ import annotations
@@ -24,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
+from evaluation.abr import after_up
 from evaluation.truth import cause as K
 from evaluation.truth import common as C
 from evaluation.truth import congestion as G
@@ -35,11 +38,11 @@ AFTER_S = 0.5            # an alarm this soon after the end still belongs to the
 SHIFTS, SHIFT_MIN_S = 30, 5.0
 CAUSES = ("network", "recovering", "slow sender", "other", "not checked")
 EPISODE = ("run_id", "client_id", "start", "t_rise", "t_onset", "t_end", "episodes", "found", "late", "first_alarm", "delay_s",
-           "delay_after_label_s", "chance", "covered_s")
+           "delay_after_label_s", "chance", "covered_s", "after_up")
 RUN = ("run_id", "config", "cc", "queue", "start", "congestions", "found", "late", "chance", "covered_s", "congested_s",
-       "false_alarms", "clear_s", "ctrl_false_alarms", "ctrl_clear_s")
+       "false_alarms", "clear_s", "ctrl_false_alarms", "ctrl_clear_s", "congestions_all", "found_all")
 SUMMARY = ("group", "value", "start", "configs", "congestions", "found", "chance", "late", "delay_median_s", "delay_p90_s",
-           "covered", "false_per_clear_hour", "ctrl_false_per_clear_hour")
+           "covered", "false_per_clear_hour", "ctrl_false_per_clear_hour", "congestions_all", "found_all")
 
 
 def join(episodes: list[dict]) -> list[dict]:
@@ -123,6 +126,8 @@ def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict]]:
         false[ctrl] += r["false"]
         clear[ctrl] += r["clear_s"]
         episodes += [{"run_id": run.name, "client_id": sid, **x} for x in r["congestions"]]
+    for e, marked in zip(episodes, after_up(run, episodes)):
+        e["after_up"] = int(marked)
     ccs = {p.cc_algo for p in topo.publishers.values()}
     base = {"run_id": run.name, "config": re.sub(r"-r\d+$", "", run.name), "cc": ccs.pop() if len(ccs) == 1 else "mix",
             "queue": queue_type(topo, scen), "false_alarms": false[False], "clear_s": clear[False],
@@ -131,9 +136,11 @@ def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict]]:
         raise ValueError(f"{run}: unknown causes {sorted(lost)}")
     rows = []
     for start in CAUSES:
-        mine = [e for e in episodes if e["start"] == start]
+        every = [e for e in episodes if e["start"] == start]
+        mine = [e for e in every if not e["after_up"]]
         rows.append(base | {"start": start, "congestions": len(mine),
-                            **{k: sum(e[k] for e in mine) for k in ("found", "late", "chance", "covered_s", "congested_s")}})
+                            **{k: sum(e[k] for e in mine) for k in ("found", "late", "chance", "covered_s", "congested_s")},
+                            "congestions_all": len(every), "found_all": sum(e["found"] for e in every)})
     return episodes, rows
 
 
@@ -151,13 +158,13 @@ def summarize(runs: list[dict], episodes: list[dict]) -> list[dict]:
                     t = per.setdefault(r["config"], dict.fromkeys(RUN[5:], 0))
                     for k in t:
                         t[k] += r[k]
-            if not any(t["congestions"] for t in per.values()):
+            if not any(t["congestions_all"] for t in per.values()):
                 continue
 
             def mean(top: str, under: str, scale: float = 1.0):
                 x = [t[top] / t[under] * scale for t in per.values() if t[under]]
                 return round(float(np.mean(x)), 4) if x else ""
-            delay = [e["delay_s"] for e in episodes if e["start"] == start and e["found"] and config[e["run_id"]] in per]
+            delay = [e["delay_s"] for e in episodes if e["start"] == start and e["found"] and not e["after_up"] and config[e["run_id"]] in per]
             out.append({"group": key, "value": value, "start": start, "configs": sum(t["congestions"] > 0 for t in per.values()),
                         "congestions": sum(t["congestions"] for t in per.values()), "found": mean("found", "congestions"),
                         "chance": mean("chance", "congestions"), "late": mean("late", "congestions"),
@@ -165,7 +172,8 @@ def summarize(runs: list[dict], episodes: list[dict]) -> list[dict]:
                         "delay_p90_s": round(float(np.percentile(delay, 90)), 3) if delay else "",
                         "covered": mean("covered_s", "congested_s"),
                         "false_per_clear_hour": mean("false_alarms", "clear_s", 3600),
-                        "ctrl_false_per_clear_hour": mean("ctrl_false_alarms", "ctrl_clear_s", 3600)})
+                        "ctrl_false_per_clear_hour": mean("ctrl_false_alarms", "ctrl_clear_s", 3600),
+                        "congestions_all": sum(t["congestions_all"] for t in per.values()), "found_all": mean("found_all", "congestions_all")})
     return out
 
 

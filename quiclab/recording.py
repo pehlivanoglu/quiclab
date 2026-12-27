@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import abr_log
 from .config.scenario import load_scenario
 from .config.schema import load_topology
 from .runtime import edge_interfaces
@@ -27,12 +28,11 @@ START_S = 5.0        # from connecting to the first frame [2.9 s, on a congested
 TAIL_S = 1.0         # a log may end this long before its client does [0.05 s]
 SENT_SHARE = 0.9     # of the planned UDP cross traffic [0.96]
 LINK_OK_SHARE = 0.95 # of the 20 ms windows of a busy link within 5 % of its rate [0.998]
-RATE_SHARE = 0.1     # the mean video rate may differ this much from the plan [0.04]
 CLOCK_US = 1000      # the wall clock against the monotonic clock over a run [8 us]
 SETTLE_S = 5.0       # a frame whose last packet left this long before its client's end must have arrived or been cancelled
 NORMAL_MS = 50       # a client's normal latency above its path's planned delay [0-24]
 CPU_IDLE = 0.1       # of the host, in its busiest second [0.67]
-SENDER_LOGS = ("frames", "drops", "cc", "acks", "applimited", "pkts", "pktacks")
+SENDER_LOGS = ("frames", "drops", "cc", "acks", "applimited", "pkts", "pktacks", "abr", "abrframes", "abrticks")
 
 
 def send_times(run_dir: Path) -> tuple[np.ndarray, float]:
@@ -204,9 +204,7 @@ def _clients(run: Path, topology, scenario, zero_us: float, zero_mono_us: float,
         used = set(pd.read_csv(pub / f"{sid}-cc.csv", usecols=["cc"]).cc)
         if used != {server.cc_algo}:
             why.append(f"{sid}: congestion control {', '.join(map(str, sorted(used))) or '(none)'}, planned {server.cc_algo}")
-        rate = frames["size"].mean() * 8 * server.fps / 1000
-        if abs(rate / sub.rate_kbps - 1) > RATE_SHARE:
-            why.append(f"{sid}: video of {rate:.0f} kb/s, planned {sub.rate_kbps}")
+        why += abr_log.faults(pub, sid, server, sub)
         settled = set(frames["index"][sent < min(stop, last) - SETTLE_S])
         lost = settled - set(got["index"]) - set(pd.read_csv(pub / f"{sid}-drops.csv", usecols=["index"])["index"])
         if lost:        # on an overloaded link a frame can still be leaving at the end

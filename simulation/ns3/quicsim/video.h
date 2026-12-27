@@ -4,6 +4,7 @@
 #pragma once
 
 #include "flow.h"
+#include "qvideo/Abr.h"
 #include "qvideo/Common.h"
 #include "qvideo/Playback.h"
 #include "qvideo/SendQueue.h"
@@ -24,6 +25,9 @@ inline uint32_t encodedSize(uint32_t payload) { return payload + kTcpIpHeader - 
 
 struct VideoConfig {
   qvideo::VideoParams video;    // rateKbps set per client
+  std::vector<uint32_t> ladder; // bitrate adaptation (Abr.h), QUIC senders only
+  qvideo::AbrMode abrMode{qvideo::AbrMode::Fixed};
+  qvideo::AbrParams abrParams;
   uint64_t sendBufferMs{1000};
   uint32_t statsMs{50};         // sender -cc.csv
   uint32_t clientStatsMs{100};  // client -playback.csv

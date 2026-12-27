@@ -18,6 +18,7 @@
 
 #include "flow.h"
 #include "video.h"   // VideoConfig (its TCP classes are not used)
+#include "qvideo/Abr.h"
 #include "qvideo/Common.h"
 #include "qvideo/Missing.h"
 #include "qvideo/Playback.h"
@@ -58,6 +59,31 @@ struct QuicConfig {
   std::string ack{"picoquic"};    // receiver ACK policy: "picoquic" (unmodified) or "plan" (fixed gap / delay, patch)
 };
 
+struct StreamPart {
+  uint64_t sid, offset, len;
+};
+
+// The bytes of one frame that are acknowledged: counts each byte once, also when it was sent twice.
+class ByteSet {
+ public:
+  uint64_t add(uint64_t from, uint64_t to) {   // how many of [from, to) are new
+    uint64_t fresh = to - from;
+    auto it = parts_.upper_bound(from);
+    if (it != parts_.begin() && std::prev(it)->second >= from) --it;
+    while (it != parts_.end() && it->first <= to) {
+      fresh -= std::min(to, it->second) - std::max(from, it->first);
+      from = std::min(from, it->first);
+      to = std::max(to, it->second);
+      it = parts_.erase(it);
+    }
+    parts_[from] = to;
+    return fresh;
+  }
+
+ private:
+  std::map<uint64_t, uint64_t> parts_;   // start -> end; they do not touch
+};
+
 struct QTx {                // one 1-RTT packet of the server (the -pkts.csv row)
   int64_t sendNs;
   uint32_t size;            // UDP payload (QUIC datagram) bytes
@@ -66,14 +92,15 @@ struct QTx {                // one 1-RTT packet of the server (the -pkts.csv row
   uint64_t deliveredAtSend; // rate sample state at send (RFC delivery-rate estimation, as TcpRateLinux / picoquic)
   int64_t deliveredTimeNs;
   int64_t firstSentNs;
-  std::vector<std::pair<uint64_t, uint64_t>> streams{};   // video bytes in it: (stream, bytes)
+  std::vector<StreamPart> streams{};   // video bytes in it
   bool lost{false};         // declared lost by picoquic
 };
 
 struct QFlow {
   uint32_t index{0};
   std::string sid;
-  uint32_t rateKbps{0}, phaseMs{0};
+  uint32_t rateKbps{0}, phaseMs{0};   // rateKbps: its highest rendition
+  uint32_t startKbps{0};              // the rendition it begins with
   ns3::Ipv4Address subIp;
   uint16_t subPort{0};
   // server side
@@ -199,7 +226,6 @@ class QuicFlowSender {
   QuicFlowSender(QFlow* f, const VideoConfig& c, ns3::Time leaveAt, ns3::picoquic_ns3::QuicTransport* tr)
       : f_(f), cfg_(c), leaveAt_(leaveAt), tr_(tr) {
     params_ = c.video;
-    params_.rateKbps = f->rateKbps;
   }
 
   picoquic_cnx_t* cnx() const { return cnx_; }
@@ -230,6 +256,20 @@ class QuicFlowSender {
       pkts_.open(base + "-pkts.csv", "send_mono_us,pn,size,streams");
       pktacks_.open(base + "-pktacks.csv", "ack_mono_us,ranges,owd_us");
     }
+    // Abr.h writes the header lines itself, without the end of line that Csv adds
+    const auto line = [](const char* header) { return std::string(header, std::strlen(header) - 1); };
+    abrFrames_.open(base + "-abrframes.csv", line(qvideo::Abr::kFrames));
+    abrTicks_.open(base + "-abrticks.csv", line(qvideo::Abr::kTicks));
+    abrLog_.open(base + "-abr.csv", line(qvideo::Abr::kBoundaries));
+    const auto to = [](Csv& out) {
+      return [&out, first = true](const std::string& row) mutable {
+        if (!first) out << row;
+        first = false;
+      };
+    };
+    abr_ = std::make_unique<qvideo::Abr>(cfg_.abrParams, cfg_.abrMode, cfg_.ladder, f_->rateKbps, f_->startKbps,
+                                         qvideo::abrSeed(params_.seed, f_->sid), to(abrFrames_), to(abrTicks_), to(abrLog_));
+    params_.rateKbps = abr_->kbps();
     schedule_.startUs = uint64_t(simClock().unixUs(simClock().epoch));
     schedule_.phaseUs = uint64_t(f_->phaseMs) * 1000;
     schedule_.fps = params_.fps;
@@ -248,7 +288,8 @@ class QuicFlowSender {
     expiryEv_.Cancel();
     statsEv_.Cancel();
     writeOwd(true);
-    for (Csv* c : {&acks_, &sent_, &frames_, &drops_, &cc_, &limits_, &pkts_, &pktacks_}) c->close();
+    if (abr_) abr_->finish();
+    for (Csv* c : {&acks_, &sent_, &frames_, &drops_, &cc_, &limits_, &pkts_, &pktacks_, &abrFrames_, &abrTicks_, &abrLog_}) c->close();
     if (cnx_ && cnx_->cnx_state < picoquic_state_disconnecting) {
       picoquic_close(cnx_, 0);
       tr_->SchedulePumpNow();
@@ -275,7 +316,8 @@ class QuicFlowSender {
   // Stream bytes [off, off + len) sent on stream sid: the part below the highest offset sent so far is retransmitted
   // (mvfst's totalBytesRetransmitted, the testbed's -cc.csv retx_bytes).
   uint64_t streamSent(uint64_t sid, uint64_t off, uint64_t len) {
-    pendingStreams_.push_back({sid, len});
+    pendingStreams_.push_back({sid, off, len});
+    if (abr_ && !done_) abr_->sent(sid, uint64_t(simClock().unixUsNow()));
     auto it = live_.find(sid);
     if (it == live_.end()) return len;   // cancelled or complete: not first bytes
     Frame& f = it->second;
@@ -310,7 +352,7 @@ class QuicFlowSender {
       sent_ << mono << ',' << len << ',' << nextSeq() << '\n';
       if (pkts_.isOpen()) {
         pkts_ << mono << ',' << pn << ',' << len << ',';
-        for (size_t i = 0; i < pendingStreams_.size(); ++i) pkts_ << (i ? ";" : "") << pendingStreams_[i].first;
+        for (size_t i = 0; i < pendingStreams_.size(); ++i) pkts_ << (i ? ";" : "") << pendingStreams_[i].sid;
         pkts_ << '\n';
       }
       ++f_->owdBins[mono / 5000].sent;
@@ -330,7 +372,7 @@ class QuicFlowSender {
     auto it = f_->unacked.find(pn);
     if (it == f_->unacked.end()) return;
     it->second.lost = true;
-    for (const auto& [sid, len] : it->second.streams) {
+    for (const auto& [sid, off, len] : it->second.streams) {
       auto fr = live_.find(sid);
       if (fr == live_.end()) continue;
       fr->second.missing += len;
@@ -349,8 +391,11 @@ class QuicFlowSender {
       for (auto it = f_->unacked.lower_bound(lo); it != f_->unacked.end() && it->first <= hi;) {
         const QTx& tx = it->second;
         acked.push_back({it->first, tx.arriveNs >= 0 ? (tx.arriveNs - tx.sendNs) / 1000 : -1});
+        for (const auto& [sid, off, len] : tx.streams) {
+          if (const uint64_t fresh = len ? ackedBytes_[sid].add(off, off + len) : 0) abr_->acked(sid, fresh, uint64_t(simClock().unixUsNow()));
+        }
         if (tx.lost) {   // it had arrived after all: nothing of it is missing
-          for (const auto& [sid, len] : tx.streams) {
+          for (const auto& [sid, off, len] : tx.streams) {
             if (auto fr = live_.find(sid); fr != live_.end()) fr->second.missing -= std::min(fr->second.missing, len);
           }
         }
@@ -360,8 +405,10 @@ class QuicFlowSender {
       }
     }
     if (acked.empty()) return;  // no newly acknowledged packet: no row (video.h RecordAck)
+    while (ackedBytes_.size() > kAckedFrames) ackedBytes_.erase(ackedBytes_.begin());
     const int64_t nowNs = Simulator::Now().GetNanoSeconds();
     const QTx t = largest_.second;
+    minRttUs_ = std::min(minRttUs_, uint64_t(nowNs - t.sendNs) / 1000);
     f_->deliveredTimeNs = nowNs;
     f_->firstSentNs = t.sendNs;
     // picoquic processes the frames after this call: the row reads its state once the packet is processed.
@@ -417,6 +464,7 @@ class QuicFlowSender {
   const std::string& sid() const { return f_->sid; }
 
  private:
+  static constexpr size_t kAckedFrames = 1000;   // far more than can be on the way
   const ns3::Time kExpiryCheck = ns3::MicroSeconds(5000);   // Server.cpp kExpiryCheck
 
   struct Frame {
@@ -426,7 +474,7 @@ class QuicFlowSender {
     uint64_t producedUs;
     uint64_t sent{0};         // stream bytes that have left at least once
     uint64_t missing{0};      // bytes in lost packets that have not been sent again
-    bool noResend{false};     // past the limit with every byte sent: lost bytes are not sent again
+    bool noResend{false};     // older than 600 ms with every byte sent: lost bytes are not sent again
   };
   using Live = std::map<uint64_t, Frame>;   // by stream id, which rises with the frame index
 
@@ -442,7 +490,12 @@ class QuicFlowSender {
     for (; schedule_.timeUs(nextIndex_) <= now; ++nextIndex_) {
       const uint64_t k = nextIndex_;
       if (!cnx_) return;
-      writeFrame({k, k % params_.gopFrames == 0, qvideo::frameSize(params_, k), now});
+      const bool key = k % params_.gopFrames == 0;
+      if (cfg_.sendBufferMs > 0) expireFrames();
+      const picoquic_path_t* path = cnx_->path[0];
+      params_.rateKbps = abr_->next(now, k, key, {path->smoothed_rtt, std::min(minRttUs_, path->rtt_min), path->rtt_sample, path->cwin,
+                                                  path->bytes_in_transit, limited_ == 1});
+      writeFrame({k, key, qvideo::frameSize(params_, k), now});
     }
     tr_->SchedulePumpNow();
     scheduleFrame();
@@ -461,6 +514,7 @@ class QuicFlowSender {
     if (zeros_.size() < fr.size) zeros_.resize(fr.size);
     live_.emplace(sid, fr);
     f_->frames[sid] = {fr.size, fr.index, fr.keyframe, fr.size, fr.producedUs, 0};
+    abr_->ready(sid, fr.index, fr.index / params_.gopFrames, fr.keyframe, fr.size, fr.producedUs);
     if (picoquic_add_to_stream(cnx_, sid, zeros_.data(), fr.size, 1) != 0) {
       throw std::runtime_error("picoquic_add_to_stream failed: " + f_->sid);
     }
@@ -481,14 +535,14 @@ class QuicFlowSender {
     if (!cnx_) return;
     const uint64_t now = uint64_t(simClock().unixUsNow());
     bool any = false;
-    for (auto it = live_.begin(); it != live_.end() && now - it->second.producedUs > cfg_.sendBufferMs * 1000;) {
+    for (auto it = live_.begin(); it != live_.end() && now >= it->second.producedUs + cfg_.sendBufferMs * 1000;) {
       const auto cur = it++;
       Frame& f = cur->second;
       if (!picoquic_find_stream(cnx_, cur->first)) {   // every byte is acknowledged
         live_.erase(cur);
-      } else if (f.sent == 0) {
+      } else if (qvideo::waitedTooLong(f.sent > 0, f.producedUs, now, cfg_.sendBufferMs * 1000)) {
         any |= cancel(cur, false);
-      } else if (f.sent >= f.size) {
+      } else if (f.sent >= f.size && qvideo::tooOldToResend(f.producedUs, now, cfg_.sendBufferMs * 1000)) {
         if (f.missing > 0) any |= cancel(cur, true);
         else f.noResend = true;
       }
@@ -507,6 +561,7 @@ class QuicFlowSender {
       const int64_t now = simClock().unixUsNow();
       drops_ << now << ',' << f.index << ',' << int(f.keyframe) << ',' << f.size << ',' << now - int64_t(f.producedUs)
              << ',' << it->first << ',' << int(sent) << '\n';
+      abr_->dropped(it->first, !sent, uint64_t(now));
       ++droppedFrames_;
     }
     unsent_ -= f.size - std::min<uint64_t>(f.sent, f.size);
@@ -601,10 +656,14 @@ class QuicFlowSender {
   uint64_t chainLogged_{0};
   std::pair<uint64_t, QTx> largest_{};
   Live live_;                           // frames neither acknowledged nor cancelled
-  std::vector<std::pair<uint64_t, uint64_t>> pendingStreams_;   // of the packet being written: (stream, bytes)
+  std::vector<StreamPart> pendingStreams_;   // of the packet being written
+  std::unique_ptr<qvideo::Abr> abr_;
+  std::map<uint64_t, ByteSet> ackedBytes_;   // of the newest frames, by stream
+  uint64_t minRttUs_{std::numeric_limits<uint64_t>::max()};   // lowest RTT sample of a video packet
   uint64_t retxBytes_{0};
   std::vector<uint8_t> zeros_;
   ns3::EventId frameEv_, expiryEv_, statsEv_;
+  Csv abrFrames_, abrTicks_, abrLog_;
   Csv acks_, sent_, frames_, drops_, cc_, limits_, pkts_, pktacks_, owd_;
   int64_t nextOwdBin_{0};
 };

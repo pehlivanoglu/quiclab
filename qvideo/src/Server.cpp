@@ -1,6 +1,7 @@
 // qvideo-server: live synthetic video over plain QUIC (mvfst).
 //
-// One connection = one client = one fixed rendition from the ladder. Frames are
+// One connection = one client, whose bitrate moves on the ladder at keyframes (--abr;
+// the rule is Abr.h). Frames are
 // produced on a wall-clock-aligned live schedule (all clients of one rendition
 // and phase see the same encoder output), one unidirectional stream per frame.
 // The app never waits for the transport: frames go to QUIC as they are
@@ -9,6 +10,7 @@
 // within --send_buffer_ms is cancelled in QUIC (stream reset), and after that time a
 // frame that has left once is not sent again. Every frame counts by itself; the dependency of P-frames on earlier frames is not modelled.
 
+#include "Abr.h"
 #include "Common.h"
 
 #include <folly/Synchronized.h>
@@ -48,7 +50,9 @@ DEFINE_double(size_sigma, 0.2, "lognormal sigma of per-frame size noise");
 DEFINE_uint64(seed, 1, "frame size seed");
 DEFINE_int32(stats_ms, 50, "sender CC stats sampling interval");
 DEFINE_int32(workers, 1, "QUIC worker threads (one EventBase each)");
-DEFINE_int32(send_buffer_ms, 500, "after this time a frame is cancelled if no byte of it has left, and not sent again if all have; 0 = never");
+DEFINE_int32(send_buffer_ms, 500, "after this time a frame is cancelled if no byte of it has left; one that has left is not sent again after 600 ms; 0 = never");
+DEFINE_string(abr, "fixed", "bitrate adaptation: full, no_up (never goes up) or fixed (the rule only logs)");
+DEFINE_string(abr_params, "100:50:6:4:0.8:3:30:3:3-6/6-12/12-24", "values of the adaptation rule, see abrParams in Abr.h");
 DEFINE_uint64(start_unix_us, 0, "stream start (CLOCK_REALTIME us) shared by all clients; 0 = now");
 DEFINE_string(out_dir, "/tmp/qvideo-server", "per-connection logs");
 DEFINE_bool(record_acks, true, "write per-ACK detector inputs (<client>-acks.csv, -sent.csv)");
@@ -68,6 +72,8 @@ using quic::StreamId;
 struct Config {
   std::vector<uint32_t> ladder;
   uint64_t startUs{0};
+  qvideo::AbrMode abrMode{qvideo::AbrMode::Fixed};
+  qvideo::AbrParams abrParams;
   quic::samples::FizzServerContextPtr fizz;
   // --pause: client id -> [start_us, end_us) windows on the stream clock (since startUs).
   std::map<std::string, std::vector<std::pair<uint64_t, uint64_t>>> pauses;
@@ -168,6 +174,7 @@ class AppLimitedLog : public quic::ManagedObserver {
   void appRateLimited(quic::QuicSocketLite*, const AppLimitedEvent&) noexcept override { set(true); }
   void startWritingFromAppLimited(quic::QuicSocketLite*, const AppLimitedEvent&) noexcept override { set(false); }
   void flush() { csv_.flush(); }
+  bool now() const { return limited_; }
 
  private:
   void set(bool limited) {
@@ -520,13 +527,48 @@ class LossWatch : public quic::ManagedObserver {
   std::map<StreamId, bool> lost_;
 };
 
+// Tells the adaptation when the first byte of a frame leaves and which of its bytes are acknowledged for the first time.
+class AbrObserver : public quic::ManagedObserver {
+ public:
+  explicit AbrObserver(qvideo::Abr& abr)
+      : quic::ManagedObserver(EventSetBuilder().enable(Events::packetsWrittenEvents).enable(Events::acksProcessedEvents).build()),
+        abr_(abr) {}
+
+  void packetsWritten(quic::QuicSocketLite*, const PacketsWrittenEvent& event) noexcept override {
+    const uint64_t now = qvideo::nowUs();
+    event.invokeForEachNewOutstandingPacketOrdered([&](const auto& packet) {
+      for (const auto& frame : packet.packet.frames) {
+        if (const auto* stream = frame.asWriteStreamFrame()) {
+          abr_.sent(stream->streamId, now);
+        }
+      }
+    });
+  }
+
+  void acksProcessed(quic::QuicSocketLite*, const AcksProcessedEvent& event) noexcept override {
+    const uint64_t now = qvideo::nowUs();
+    for (const auto& ack : event.ackEvents) {
+      for (const auto& packet : ack.ackedPackets) {
+        for (const auto& [stream, details] : packet.detailsPerStream) {
+          if (details.streamBytesAcked > 0) {
+            abr_.acked(stream, details.streamBytesAcked, now);
+          }
+        }
+      }
+    }
+  }
+
+ private:
+  qvideo::Abr& abr_;
+};
+
 struct Frame {
   uint64_t index;
   bool keyframe;
   uint32_t size;
   uint64_t producedUs;
   StreamId stream{0};
-  bool noResend{false};         // past the limit with every byte sent: lost bytes are not sent again
+  bool noResend{false};         // older than 600 ms with every byte sent: lost bytes are not sent again
   uint64_t lossesBefore{0};     // the stream's losses at that moment
 };
 
@@ -579,6 +621,10 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
       reject("rate not in ladder");
       return;
     }
+    if (req->startKbps && std::find(cfg_.ladder.begin(), cfg_.ladder.end(), req->startKbps) == cfg_.ladder.end()) {
+      reject("start rate not in ladder");
+      return;
+    }
     request_ = *req;
     start();
   }
@@ -591,7 +637,6 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
   }
 
   void start() {
-    params_.rateKbps = request_->rateKbps;
     params_.fps = uint32_t(FLAGS_fps);
     params_.gopFrames = uint32_t(std::max(1, FLAGS_gop_ms * FLAGS_fps / 1000));
     params_.ipRatio = FLAGS_ip_ratio;
@@ -630,6 +675,17 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
       pktLog_ = std::make_shared<PacketLog>(base, FLAGS_owd ? request_->recvBasisUs : 0);
       sock_->addObserver(pktLog_);
     }
+    const auto to = [](std::ofstream& out) { return [&out](const std::string& row) { out << row; }; };
+    abrFramesCsv_.open(base + "-abrframes.csv");
+    abrTicksCsv_.open(base + "-abrticks.csv");
+    abrCsv_.open(base + "-abr.csv");
+    abr_ = std::make_unique<qvideo::Abr>(
+        cfg_.abrParams, cfg_.abrMode, cfg_.ladder, request_->rateKbps,
+        request_->startKbps ? request_->startKbps : request_->rateKbps, qvideo::abrSeed(FLAGS_seed, request_->clientId),
+        to(abrFramesCsv_), to(abrTicksCsv_), to(abrCsv_));
+    params_.rateKbps = abr_->kbps();
+    abrObserver_ = std::make_shared<AbrObserver>(*abr_);
+    sock_->addObserver(abrObserver_);
     statsCsv_.open(base + "-cc.csv");
     // cc: the controller mvfst actually runs (TransportInfo), not the flag.
     statsCsv_ << "t_us,cc,srtt_us,min_rtt_us,latest_rtt_us,cwnd_bytes,inflight_bytes,"
@@ -640,7 +696,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     if (auto it = cfg_.pauses.find(request_->clientId); it != cfg_.pauses.end()) {
       pauses_ = &it->second;
     }
-    LOG(INFO) << request_->clientId << " rate=" << params_.rateKbps << "kbps phase="
+    LOG(INFO) << request_->clientId << " rate=" << params_.rateKbps << "kbps top=" << request_->rateKbps << "kbps phase="
               << request_->phaseMs << "ms first_frame=" << nextIndex_;
 
     frameTimer_ = folly::AsyncTimeout::make(*evb_, [this]() noexcept { onFrameTimer(); });
@@ -702,7 +758,15 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
       if (paused(k)) {
         continue;
       }
-      if (!writeFrame({k, k % params_.gopFrames == 0, qvideo::frameSize(params_, k), qvideo::nowUs()})) {
+      const bool key = k % params_.gopFrames == 0;
+      if (FLAGS_send_buffer_ms > 0) {
+        expireFrames();
+      }
+      const auto info = sock_->getTransportInfo();
+      params_.rateKbps = abr_->next(qvideo::nowUs(), k, key,
+                                    {uint64_t(info.srtt.count()), info.maybeMinRtt ? uint64_t(info.maybeMinRtt->count()) : 0,
+                                     uint64_t(info.lrtt.count()), info.congestionWindow, info.bytesInFlight, appLimited_->now()});
+      if (!writeFrame({k, key, qvideo::frameSize(params_, k), qvideo::nowUs()})) {
         return;
       }
     }
@@ -721,7 +785,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     const uint64_t now = qvideo::nowUs();
     const uint64_t limit = uint64_t(FLAGS_send_buffer_ms) * 1000;
     std::deque<Frame> keep;
-    while (!live_.empty() && now - live_.front().producedUs > limit) {
+    while (!live_.empty() && now >= live_.front().producedUs + limit) {
       Frame f = live_.front();
       live_.pop_front();
       const auto* stream = sock_->getState()->streamManager->findStream(f.stream);
@@ -730,7 +794,8 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
         continue;
       }
       const bool sent = stream->nextOffsetToWrite() > 0;
-      if (sent && !stream->hasSentFIN()) {
+      if (!qvideo::waitedTooLong(sent, f.producedUs, now, limit) &&
+          !(stream->hasSentFIN() && qvideo::tooOldToResend(f.producedUs, now, limit))) {
         keep.push_back(f);
         continue;
       }
@@ -780,6 +845,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
   void logDrop(const Frame& f, uint64_t now, bool sent) {
     dropsCsv_ << now << ',' << f.index << ',' << int(f.keyframe) << ',' << f.size << ',' << now - f.producedUs << ','
               << f.stream << ',' << int(sent) << '\n';
+    abr_->dropped(f.stream, !sent, now);
     ++droppedFrames_;
   }
 
@@ -806,6 +872,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     std::memset(buf->writableData(), 0, h.size);
     std::memcpy(buf->writableData(), &h, sizeof(h));
     buf->append(h.size);
+    abr_->ready(*id, f.index, f.index / params_.gopFrames, f.keyframe, h.size, f.producedUs);
     if (sock_->writeChain(*id, std::move(buf), true).hasError()) {
       finish("write failed");
       return false;
@@ -841,6 +908,7 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     statsCsv_.flush();
     framesCsv_.flush();
     dropsCsv_.flush();
+    flushAbr();
     appLimited_->flush();
     if (acks_) {
       acks_->flush();
@@ -852,6 +920,12 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
       pktLog_->flush();
     }
     statsTimer_->scheduleTimeout(FLAGS_stats_ms);
+  }
+
+  void flushAbr() {
+    abrFramesCsv_.flush();
+    abrTicksCsv_.flush();
+    abrCsv_.flush();
   }
 
   void finish(const std::string& why) {
@@ -870,6 +944,10 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
     }
     if (appLimited_) {
       appLimited_->flush();
+    }
+    if (abr_) {
+      abr_->finish();
+      flushAbr();
     }
     dropsCsv_.flush();
     framesCsv_.flush();
@@ -909,6 +987,9 @@ class Session : public quic::QuicSocket::ConnectionSetupCallback,
   std::deque<Frame> live_;                 // written, not known to be delivered, in frame order
   uint64_t droppedFrames_{0};
   std::ofstream dropsCsv_;
+  std::ofstream abrFramesCsv_, abrTicksCsv_, abrCsv_;
+  std::unique_ptr<qvideo::Abr> abr_;
+  std::shared_ptr<AbrObserver> abrObserver_;
   std::ofstream framesCsv_;
   std::ofstream statsCsv_;
   bool done_{false};
@@ -980,6 +1061,14 @@ int main(int argc, char** argv) {
     LOG(ERROR) << "invalid --pause " << FLAGS_pause;
     return 2;
   }
+  const auto mode = qvideo::abrMode(FLAGS_abr);
+  const auto params = qvideo::abrParams(FLAGS_abr_params);
+  if (!mode || !params) {
+    LOG(ERROR) << "invalid --abr " << FLAGS_abr << " or --abr_params " << FLAGS_abr_params;
+    return 2;
+  }
+  cfg.abrMode = *mode;
+  cfg.abrParams = *params;
   if (cfg.ladder.empty() || FLAGS_fps <= 0 || FLAGS_gop_ms <= 0 || FLAGS_workers <= 0) {
     LOG(ERROR) << "invalid ladder/fps/gop/workers";
     return 2;

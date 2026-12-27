@@ -87,7 +87,8 @@ def test_frames_arrive_or_are_cancelled(tmp_path, name):
         settled = set(sent["index"][sent.send_us < sent.send_us.max() - 2_000_000])
         assert not settled - set(got["index"]) - set(drops["index"]), "a frame neither arrived nor was cancelled"
         assert len(set(drops["index"]) & set(got["index"])) <= 0.05 * len(drops) + 1
-        assert drops.age_us.gt(500_000).all()                          # nothing is given up before the limit
+        assert drops.age_us.ge(500_000).all()                          # nothing is given up before the limit
+        assert drops.age_us[drops.sent == 1].ge(600_000).all()          # lost bytes are sent again until then
         assert drops.age_us[drops.sent == 0].le(505_100).all()         # no byte left: cancelled at the next check
         cancelled += len(drops)
         play = pd.read_csv(run / "clients" / f"{sid}-playback.csv").iloc[-1]
@@ -109,11 +110,11 @@ def test_a_calm_network_delivers_every_frame(tmp_path):
 
 
 def test_the_record_files_have_the_testbeds_columns(tmp_path):
-    source = "".join((QUICLAB / "qvideo" / "src" / f).read_text() for f in ("Server.cpp", "Client.cpp"))
+    source = "".join((QUICLAB / "qvideo" / "src" / f).read_text() for f in ("Server.cpp", "Client.cpp", "Abr.h"))
     joined = re.sub(r'"\s*\n\s*"', "", source)                         # string pieces on several lines
     run = simulate(tmp_path, "columns")
     files = [*(run / "publishers" / "p").glob("c0-*.csv"), *(run / "clients").glob("c0-*.csv")]
-    assert len(files) == 11
+    assert len(files) == 14
     for f in files:
         assert f.open().readline().strip() + "\\n" in joined, f.name
 

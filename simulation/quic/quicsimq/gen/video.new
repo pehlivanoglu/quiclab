@@ -1,5 +1,11 @@
   std::vector<std::unique_ptr<QFlow>> flows;
   const std::string pub = vp.str("pub");
+  const auto abrMode = qvideo::abrMode(vp.str("abr"));
+  const auto abrParams = qvideo::abrParams(vp.str("abr_params"));
+  if (!abrMode || !abrParams) throw std::runtime_error("bad abr or abr_params");
+  vc.abrMode = *abrMode;
+  vc.abrParams = *abrParams;
+  vc.ladder = qvideo::parseList(vp.str("ladder"));
   auto server = CreateObject<QuicVideoServer>(qc, uint32_t(ofType("video").size()) + 1);
   net.nodes.at(pub)->AddApplication(server);
   server->create(net.nodes.at(pub));
@@ -10,6 +16,7 @@
     f->index = uint32_t(flows.size());
     f->sid = v->str("sid");
     f->rateKbps = uint32_t(v->i64("rate_kbps"));
+    f->startKbps = uint32_t(v->i64("start_kbps"));
     f->phaseMs = uint32_t(v->i64("phase_ms"));
     f->subIp = net.addr.at(f->sid);
     f->subPort = uint16_t(v->i64("port"));

@@ -27,6 +27,7 @@ DEFINE_string(host, "", "server address");
 DEFINE_int32(port, 4433, "server UDP port");
 DEFINE_string(id, "", "client id (log file prefix, sent to the server)");
 DEFINE_int32(rate_kbps, 2500, "rendition to request (must be in the server ladder)");
+DEFINE_int32(start_kbps, 0, "rendition to begin with (0 = rate_kbps); with adaptation, rate_kbps is the highest one");
 DEFINE_int32(phase_ms, 0, "keyframe phase offset of the live schedule");
 DEFINE_int32(fps, 30, "frames per second (must match the server)");
 DEFINE_int32(buffer_ms, 600, "playback buffer before first frame plays");
@@ -145,7 +146,8 @@ class Client : public quic::QuicSocket::ConnectionSetupCallback,
     const int64_t basisUs = std::chrono::duration_cast<std::chrono::microseconds>(
         transport_->getTransportInfo().connectionTime.time_since_epoch()).count();
     const std::string req = "QV1 " + FLAGS_id + " " + std::to_string(FLAGS_rate_kbps) + " " +
-        std::to_string(FLAGS_phase_ms) + " " + std::to_string(basisUs) + "\n";
+        std::to_string(FLAGS_phase_ms) + " " + std::to_string(basisUs) + " " +
+        std::to_string(FLAGS_start_kbps) + "\n";
     (void)transport_->writeChain(*id, quic::Buf::copyBuffer(req.data(), req.size()), true);
     LOG(INFO) << FLAGS_id << " connected, requested " << FLAGS_rate_kbps << " kbps";
   }

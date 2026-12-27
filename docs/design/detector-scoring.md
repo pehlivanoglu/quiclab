@@ -1,6 +1,6 @@
 # Detector scoring
 
-Version 1, 25 December 2026. Rules approved by the user. Code: `evaluation/scoring/detector.py`, the one scorer for every detector and experiment.
+Version 2, 26 December 2026. Rules approved by the user. Code: `evaluation/scoring/detector.py`, the one scorer for every detector and experiment.
 
 **Question:** do the alarms of a detector fit the congestion that the ground truth labels?
 
@@ -19,6 +19,7 @@ A detector writes `<RUN>/detector/<name>.csv` with `run_id, client_id, t_on, t_o
 | **False alarm:** a new alarm in clear time | |
 | Not counted: ambiguous time; between `t_rise` and the start of the label; up to 0.5 s after the end | Early, borderline or just after the end is not false |
 | An alarm that was on before the rise is not new | Otherwise a detector that is always on finds everything |
+| Congestions that start within 3 s after their client went up a quality (`after_up`) are left out of all measures; `congestions_all` and `found_all` are with them (user, 26 December 2026) | The bitrate adaptation of the sender may have caused them. They are easy to find: in the 15 runs of the suite `abr` 98 % were, and 71 % of the others |
 | Clients named `ctrl` are reported on their own | They share no bottleneck |
 
 ## Measures

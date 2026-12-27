@@ -18,6 +18,7 @@ parts removed.
 | [NOTES.md](NOTES.md) | decisions, working rules, verified facts |
 | [design/experiment-matrix.md](design/experiment-matrix.md) | the K8 campaign, starting point for the new one: which scenarios and why ([references](design/experiment-matrix-references.md)) |
 | [design/testbed.md](design/testbed.md) | traffic, link sizing, events, queues |
+| [design/abr.md](design/abr.md) | bitrate adaptation of the sender: rule, logs, tests |
 | [design/ground-truth.md](design/ground-truth.md) | when a client counts as congested |
 | [design/grouping.md](design/grouping.md) | which clients are congested on the same link, and how groupings are scored |
 | [design/ground-truth-obsolete.md](design/ground-truth-obsolete.md) | old ground truths and lessons for the scorer; the papers' own truths |

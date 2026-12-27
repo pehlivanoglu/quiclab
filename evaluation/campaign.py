@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from evaluation import abr
 from evaluation.scoring import detector as D
 from evaluation.scoring import grouping as S
 from evaluation.truth import cause as K
@@ -39,7 +40,7 @@ from quiclab.config.schema import load_topology
 from quiclab.runtime import code_version, run_finished
 
 ROOT = Path(__file__).resolve().parents[1]
-CODE = ("evaluation/campaign.py", "evaluation/truth", "evaluation/scoring", "evaluation/detector", "evaluation/baselines/sbd",
+CODE = ("evaluation/campaign.py", "evaluation/abr.py", "evaluation/truth", "evaluation/scoring", "evaluation/detector", "evaluation/baselines/sbd",
         "evaluation/baselines/flowmate", "evaluation/baselines/run_reader.py")
 DETECTOR = "gcc"
 METHODS = ("dcw-oracle", "rmcat_sbd-oracle", "dc_sbd-oracle", "rfc8382", "hayes", "flowmate")
@@ -343,6 +344,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=4, help="runs at the same time; fewer when the memory does not hold them")
     a = ap.parse_args()
     data = evaluate(a.campaign, a.jobs)
+    abr.main([str(a.campaign)])
     if failed := [h["run_id"] for h in data["health"] if h["fault"].startswith("evaluation failed")]:
         raise SystemExit(f"the evaluation failed for {len(failed)} runs: {', '.join(failed[:10])}")
 

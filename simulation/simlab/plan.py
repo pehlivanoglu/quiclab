@@ -259,7 +259,7 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
     for i, (sid, sub) in enumerate(topo.subscribers.items()):
         if sub.path is not None:
             raise Unsupported(f"forced path for {sid}")
-        lines.append("video " + kv(sid=sid, pub=sub.connects_to, rate_kbps=sub.rate_kbps, phase_ms=sub.phase_ms or 0,
+        lines.append("video " + kv(sid=sid, pub=sub.connects_to, rate_kbps=sub.rate_kbps, start_kbps=sub.start_kbps or sub.rate_kbps, phase_ms=sub.phase_ms or 0,
                                    port=VIDEO_PORT_BASE + i, join_s=f"{scen.join_at(sid):g}",
                                    leave_s=f"{leave_at.get(sid, -1):g}", pub_ip=ips[sub.connects_to], sub_ip=ips[sid],
                                    **({} if pkt_clients is None else {"pkt_log": int(sid in pkt_clients)}),
@@ -269,6 +269,7 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
     first_sub = next(iter(topo.subscribers.values()))
     lines.append("videoparams " + kv(pub=pub_id, fps=pub.fps, gop_frames=gop_frames, ip_ratio=pub.ip_ratio,
                                      sigma=pub.size_sigma, vseed=pub.seed, send_buffer_ms=pub.send_buffer_ms,
+                                     ladder=",".join(map(str, pub.ladder_kbps)), abr=pub.abr.mode, abr_params=pub.abr.text(),
                                      stats_ms=pub.stats_ms, client_stats_ms=first_sub.stats_ms,
                                      buffer_ms=first_sub.buffer_ms, pkt_log=int(router_trace.enabled(topo))))
 

@@ -44,6 +44,9 @@ SUITES = {
     "flowbot-2023": ("evaluation/baselines/flowbot-2023/mininet.py", {}, "the scenarios of FlowBot that fit the testbed"),
     "simulation": ("experiments/simulation.py", {}, "SIM1 to SIM6 in the simulator, 16 to 1000 clients; --repeat 10 for all 60 runs"),
     "emulation": ("experiments/emulation.py", {}, "the 26 scenarios on the testbed; --repeat 10 for all 170 runs. N4 is the plan of SIM1"),
+    "emulation-fixed": ("experiments/emulation.py", {"test": "fixed"}, "8 of the 26 scenarios again without bitrate adaptation, same seeds"),
+    "abr": ("experiments/abr.py", {}, "the bitrate adaptation, 10 tests with 3 controllers in one run of 3 minutes; --repeat 3"),
+    "abr-sim": ("experiments/abr.py", {"simulator": True}, "nine of the tests in the simulator, with BBR; about 10 s"),
     "copa": ("experiments/emulation.py", {"test": "copa"}, "Copa with and without copaUseRttStanding, with and without jitter: 4 runs of 80 s"),
 }
 RUNS, SIM_RUNS = ROOT / ".runs", ROOT / ".sim-runs"

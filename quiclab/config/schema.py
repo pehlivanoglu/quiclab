@@ -81,6 +81,35 @@ class StartupConfig(_StrictBase):
 # ── nodes ──────────────────────────────────────────────────────────────────
 
 
+class AbrConfig(_StrictBase):
+    """Bitrate adaptation in the sender (docs/design/abr.md; the rule is qvideo/src/Abr.h)."""
+
+    mode: Literal["fixed", "no_up", "full"] = "fixed"      # no_up: never goes up; fixed: the rule only writes its logs
+    high_ms: float = Field(default=100, gt=0)
+    clear_ms: float = Field(default=50, gt=0)
+    hold_ticks: int = Field(default=6, ge=1)
+    on_time_ticks: int = Field(default=4, ge=1)
+    safety: float = Field(default=0.8, gt=0, le=1)
+    trial_gops: int = Field(default=3, ge=0)
+    stable_gops: int = Field(default=30, ge=1)
+    start_gops: int = Field(default=3, ge=0)               # the quality does not go down in a client's first GOPs, so many
+    # Clean GOPs before going up: at first, after one failed attempt, after more.
+    wait_gops: list[list[int]] = Field(default_factory=lambda: [[3, 6], [6, 12], [12, 24]], min_length=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> "AbrConfig":
+        if self.on_time_ticks > self.hold_ticks:
+            raise ValueError("on_time_ticks counts among the last hold_ticks ticks, so it cannot be larger")
+        if any(len(x) != 2 or x[0] < 1 or x[1] < x[0] for x in self.wait_gops):
+            raise ValueError("wait_gops needs ranges [low, high] with 1 <= low <= high")
+        return self
+
+    def text(self) -> str:
+        """As abrParams() in Abr.h reads it"""
+        return ":".join(f"{x:g}" for x in (self.high_ms, self.clear_ms, self.hold_ticks, self.on_time_ticks, self.safety,
+                                           self.trial_gops, self.stable_gops, self.start_gops)) + ":" + "/".join(f"{a}-{b}" for a, b in self.wait_gops)
+
+
 class PublisherConfig(_StrictBase):
     """qvideo-server: live synthetic video, one QUIC stream per frame."""
 
@@ -101,6 +130,7 @@ class PublisherConfig(_StrictBase):
     send_buffer_ms: int = Field(default=500, ge=0, le=60_000)
     # mvfst's copaUseRttStanding: Copa measures its queue with the lowest RTT of the last half RTT, not with the latest one.
     copa_rtt_standing: bool = False
+    abr: AbrConfig = Field(default_factory=AbrConfig)
     # QUIC worker threads (one EventBase each); unset: one per subscriber.
     workers: int | None = Field(default=None, gt=0, le=256)
 
@@ -116,10 +146,11 @@ class PublisherConfig(_StrictBase):
 
 
 class SubscriberConfig(_StrictBase):
-    """qvideo-client: one fixed rendition with simulated playback."""
+    """qvideo-client: one video with simulated playback."""
 
     connects_to: str
-    rate_kbps: int = Field(default=2500, gt=0)
+    rate_kbps: int = Field(default=2500, gt=0)             # its only rendition, or with adaptation its highest one
+    start_kbps: int | None = Field(default=None, gt=0)     # the rendition it begins with; unset: rate_kbps
     # Keyframe phase of this client's live schedule; equal phases = in sync.
     phase_ms: int = Field(default=0, ge=0)
     buffer_ms: int = Field(default=600, ge=0)
@@ -340,6 +371,8 @@ class TopologyConfig(_StrictBase):
                     f"subscriber {sid!r} rate_kbps {s.rate_kbps} is not on publisher "
                     f"{s.connects_to!r} ladder {publisher.ladder_kbps}"
                 )
+            if s.start_kbps and (s.start_kbps not in publisher.ladder_kbps or s.start_kbps > s.rate_kbps):
+                raise ValueError(f"subscriber {sid!r} start_kbps {s.start_kbps} is not on the ladder up to its rate_kbps {s.rate_kbps}")
             if s.phase_ms >= publisher.gop_ms:
                 raise ValueError(f"subscriber {sid!r} phase_ms must be below gop_ms")
 

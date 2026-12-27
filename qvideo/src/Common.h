@@ -106,7 +106,7 @@ inline std::vector<uint32_t> parseList(const std::string& csv) {
 }
 
 // Request line the client sends on its bidi stream:
-// "QV1 <client-id> <rate_kbps> <phase_ms>\n"
+// "QV1 <client-id> <rate_kbps> <phase_ms> [<recv_basis_us> [<start_kbps>]]\n"
 struct Request {
   std::string clientId;
   uint32_t rateKbps{0};
@@ -114,6 +114,7 @@ struct Request {
   // Client's QUIC connection start (CLOCK_MONOTONIC us): the basis of the
   // receive timestamps in its ACKs. 0 = not sent (no OWD log).
   int64_t recvBasisUs{0};
+  uint32_t startKbps{0};  // the rendition it begins with; rateKbps is its highest one. 0 = that one
 };
 
 inline bool validClientId(const std::string& id) {
@@ -143,6 +144,13 @@ inline std::optional<Request> parseRequest(const std::string& line) {
       return std::nullopt;
     }
     r.recvBasisUs = basis;
+  }
+  long long start = 0;
+  if (in >> start) {  // optional 6th field
+    if (start < 0 || start > rate) {
+      return std::nullopt;
+    }
+    r.startKbps = uint32_t(start);
   }
   return r;
 }

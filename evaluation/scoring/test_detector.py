@@ -67,10 +67,19 @@ def test_chance_grows_with_the_number_of_alarms():
 
 
 def test_summary_adds_repetitions_and_averages_configurations():
-    def row(run, config, congestions, found, false):
+    def row(run, config, congestions, found, false, after_up=0):
         return dict(run_id=run, config=config, cc="bbr2", queue="pfifo", start="network", congestions=congestions, found=found, late=0,
-                    chance=0.0, covered_s=0.0, congested_s=1.0, false_alarms=false, clear_s=3600.0, ctrl_false_alarms=0, ctrl_clear_s=0.0)
-    out = S.summarize([row("a-r1", "a", 1, 1, 0), row("a-r2", "a", 3, 1, 4), row("b-r1", "b", 1, 1, 0)], [])
+                    chance=0.0, covered_s=0.0, congested_s=1.0, false_alarms=false, clear_s=3600.0, ctrl_false_alarms=0, ctrl_clear_s=0.0,
+                    congestions_all=congestions + after_up, found_all=found + after_up)
+    out = S.summarize([row("a-r1", "a", 1, 1, 0), row("a-r2", "a", 3, 1, 4), row("b-r1", "b", 1, 0, 0, after_up=1)],
+                      [{"run_id": "b-r1", "start": "network", "found": 1, "delay_s": d, "after_up": u} for d, u in ((0.2, 0), (0.8, 1))])
     assert [r["group"] for r in out] == ["all", "cc", "queue"]
-    assert out[0]["found"] == pytest.approx((2 / 4 + 1) / 2) and out[0]["false_per_clear_hour"] == pytest.approx((2 + 0) / 2)
+    assert out[0]["found"] == pytest.approx((2 / 4 + 0) / 2) and out[0]["found_all"] == pytest.approx((2 / 4 + 1 / 2) / 2)      # without and with those after an UP
+    assert out[0]["delay_median_s"] == 0.2 and out[0]["congestions_all"] == 6 and out[0]["false_per_clear_hour"] == pytest.approx((2 + 0) / 2)
     assert out[0]["congestions"] == 5 and out[0]["configs"] == 2 and out[0]["ctrl_false_per_clear_hour"] == ""
+
+
+def test_a_client_with_congestions_after_an_up_only_has_no_share_found():
+    r = {**dict.fromkeys(S.RUN, 0), "run_id": "a-r1", "config": "a", "cc": "bbr2", "queue": "pfifo", "start": "network", "congestions_all": 2, "found_all": 2}
+    out = S.summarize([r], [])
+    assert (out[0]["congestions"], out[0]["found"], out[0]["congestions_all"], out[0]["found_all"]) == (0, "", 2, 1)

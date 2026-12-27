@@ -313,16 +313,16 @@ function detectorPanel(d, vs, split) {
   const rows = d.detector.filter((x) => x.group === split);
   const p = node(`<section class="panel" id="p-detector"><h3>Detector: ${esc(d.detector_name.toUpperCase())}</h3>
     <p class="muted">Found: a new alarm at most 1 s after the latency started to rise. By chance: the same alarms at shifted times. Mean over configurations${
-      rows.some((x) => x.interval?.found) ? ", with the 95 % interval" : ""}. False alarms count per client, whatever starts the congestions. Congestions of the control client count here too.</p>${
-    table(`<th>${split === "all" ? "" : SPLITS[split]}</th><th class="l">Start</th><th>Configs</th><th>Congestions</th><th>Found</th><th>By chance</th><th>Too late</th><th>Median delay s</th><th>90 % delay s</th><th>Time covered</th><th>False alarms / clear hour</th><th>Control client</th>`,
+      rows.some((x) => x.interval?.found) ? ", with the 95 % interval" : ""}. False alarms count per client, whatever starts the congestions. Congestions of the control client count here too. Congestions that start within 3 s after their client went up a quality are left out; the last two columns are with them.</p>${
+    table(`<th>${split === "all" ? "" : SPLITS[split]}</th><th class="l">Start</th><th>Configs</th><th>Congestions</th><th>Found</th><th>By chance</th><th>Too late</th><th>Median delay s</th><th>90 % delay s</th><th>Time covered</th><th>False alarms / clear hour</th><th>Control client</th><th>All congestions</th><th>Found of all</th>`,
       rows.map((x) => {
         const o = vs ? same(vs.detector, x, "group", "value", "start") || null : undefined;
         return `<tr><td>${esc(splitName(x))}</td><td class="l">${esc(x.start)}</td>${valueCell(x, "configs", String, o)}${valueCell(x, "congestions", String, o)}${
           ["found", "chance", "late"].map((k) => valueCell(x, k, pct, o)).join("")}${["delay_median_s", "delay_p90_s"].map((k) => valueCell(x, k, (v) => num(v, 3), o)).join("")}${
-          valueCell(x, "covered", pct, o)}${["false_per_clear_hour", "ctrl_false_per_clear_hour"].map((k) => valueCell(x, k, (v) => num(v, 0), o)).join("")}</tr>`;
+          valueCell(x, "covered", pct, o)}${["false_per_clear_hour", "ctrl_false_per_clear_hour"].map((k) => valueCell(x, k, (v) => num(v, 0), o)).join("")}${valueCell(x, "congestions_all", String, o)}${valueCell(x, "found_all", pct, o)}</tr>`;
       }).join(""))}<div class="cdf"></div></section>`);
   const head = `<th>Run</th><th class="l">Client</th><th class="l">Start</th><th>Rise at s</th><th>Lasted s</th><th class="l">First alarm</th>`;
-  p.append(jumpList("Congestions not found", head, d.episodes.filter((x) => !x.found).sort((a, b) => b.congested_s - a.congested_s),
+  p.append(jumpList("Congestions not found", head, d.episodes.filter((x) => !x.found && !x.after_up).sort((a, b) => b.congested_s - a.congested_s),
     (x) => `<td>${esc(x.run_id)}</td><td class="l">${esc(x.client_id)}</td><td class="l">${esc(x.start)}</td><td>${num(x.t_rise, 1)}</td><td>${num(x.congested_s, 1)}</td><td class="l">${
       x.late ? "later than 1 s" : "none"}</td>`,
     (x) => ["run", d.campaign, x.run_id, { ...around(x.t_rise, x.t_end), client: x.client_id }]));
@@ -331,7 +331,7 @@ function detectorPanel(d, vs, split) {
 function drawCdf(d, split) {
   const host = document.querySelector("#p-detector .cdf");
   const of = Object.fromEntries(d.runs.map((r) => [r.run_id, split === "all" ? "all" : r[split]]));
-  const mine = d.episodes.filter((x) => x.start === "network");
+  const mine = d.episodes.filter((x) => x.start === "network" && !x.after_up);
   if (!mine.length) return;
   const series = [...new Set(mine.map((x) => of[x.run_id]))].sort().map((name) => {
     const all = mine.filter((x) => of[x.run_id] === name), t = all.filter((x) => x.found).map((x) => x.delay_s).sort((a, b) => a - b);

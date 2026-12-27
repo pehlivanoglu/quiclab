@@ -46,7 +46,7 @@ def camp(tmp_path, monkeypatch):
         health = {"run_id": run.name, "status": "faulty" if bad else "sound", "fault": "no frames" if bad else "", "warnings": [], "commit": "c", "changed_files": 0}
         if bad:
             return {"health": health, "about": base}
-        det = base | dict.fromkeys(E.D.RUN[5:], 0) | {"start": "network", "congestions": 2, "found": 1, "congested_s": 4.0, "clear_s": 100.0, "watched_s": 104.0}
+        det = base | dict.fromkeys(E.D.RUN[5:], 0) | {"start": "network", "congestions": 2, "found": 1, "congestions_all": 2, "found_all": 1, "congested_s": 4.0, "clear_s": 100.0, "watched_s": 104.0}
         ep = dict.fromkeys(E.D.EPISODE, 0) | {"run_id": run.name, "client_id": "a1", "start": "network", "found": 1, "delay_s": 0.2, "congested_s": 2.0}
         return {"health": health, "about": base, "methods": {"hayes": "ValueError: x"}, "detector": [det], "episodes": [ep, ep], "grouping": [], "groups": [],
                 "congestion": [{k: det.get(k, 1) for k in E.CONGESTION}], "events": []}

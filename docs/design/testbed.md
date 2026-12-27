@@ -6,9 +6,9 @@ What the emulated scenarios are made of. How to start a run: [README](../README.
 
 ## Sender
 
-- One QUIC connection per client, one stream per frame (older frames first), one fixed bitrate per client. No bitrate adaptation. A sender rule that lowers it is planned ([TODO](../TODO.md), section 1).
+- One QUIC connection per client, one stream per frame (older frames first), one bitrate per client, which moves on a ladder at keyframes ([bitrate adaptation](abr.md)). K8 and the pilots before 26 December 2026 had fixed bitrates.
 - Neighbour (MAC) addresses are written by hand at start, so there is no ARP during a run. ARP requests share the queue with the traffic; under overload they were dropped and a link went silent for a second.
-- Frames go straight to QUIC, without a queue of our own. A frame of which no byte has left the sender within `send_buffer_ms` (500 ms) is cancelled in QUIC. A frame that has started is finished. Once all its bytes have left and it is older than 500 ms, nothing of it is sent again; if a packet of it is then lost, the frame is cancelled (user, 2026-12-25).
+- Frames go straight to QUIC, without a queue of our own. A frame of which no byte has left the sender within `send_buffer_ms` (500 ms) is cancelled in QUIC. A frame that has started is finished. Lost bytes of it are sent again until it is 600 ms old; if a packet of it is lost after that, the frame is cancelled (user, 2026-12-26; 500 ms before).
 - Every frame counts by itself (user, 2026-12-25): the frames after a cancelled one are still sent, although a real decoder could not use them before the next keyframe.
 - A started frame is not cancelled because on a link that stays too slow every frame would be cut halfway: 26 of 571 frames arrived instead of 268 (BBRv2, 2.5 Mb/s of video on 1.2 Mb/s).
 - Before 2026-12-25 a queue in front of QUIC held the frames and the limit covered only the time in that queue; frames reached the client up to 2.5 s late.
