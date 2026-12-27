@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import re
 import shutil
@@ -42,7 +43,10 @@ def run_finished(run_dir: Path) -> bool:
     """True when the scenario ran to its end: events.csv has its `end` row.
     An interrupted run has events.csv too, without that row."""
     events = run_dir / "events.csv"
-    return events.exists() and any(line.startswith("end,") for line in events.read_text().splitlines())
+    if not events.exists():
+        return False
+    with events.open() as f:                        # by name: the simulator writes the columns in another order
+        return any(row.get("event") == "end" for row in csv.DictReader(f))
 
 
 def remove_partial_run(run_dir: Path, image: str = "quiclab:latest") -> None:
@@ -110,22 +114,18 @@ def _interface_name(node_id: str, index: int) -> str:
     return f"{node_id[:4]}-{digest}e{index}"
 
 
-# Canonical per-node addresses live on lo so they are reachable over any
-# path; /24 pool → at most 254 nodes.
-_LOOPBACK_POOL_PREFIX = "10.99.0."
+# Canonical per-node addresses live on lo so they are reachable over any path. The testbed takes at most 254 nodes
+# (mininet_backend); in a simulation the addresses are only names, and from node 255 on they continue in 10.99.1.x.
+_LOOPBACK_POOL_PREFIX = "10.99."
+TESTBED_NODES = 254
 
 
 def node_loopback_ips(topology: TopologyConfig) -> dict[str, str]:
     """Canonical /32 loopback address per node, deterministic by declaration order."""
     ordered = [nid for nid in all_node_ids(topology) if nid not in topology.switches]
-    if len(ordered) > 254:
-        raise OrchestratorError(
-            f"topology has {len(ordered)} nodes but the loopback pool "
-            f"{_LOOPBACK_POOL_PREFIX}0/24 only provides 254 addresses"
-        )
-    return {
-        nid: f"{_LOOPBACK_POOL_PREFIX}{i}" for i, nid in enumerate(ordered, start=1)
-    }
+    if len(ordered) > 254 * 256:
+        raise OrchestratorError(f"topology has {len(ordered)} nodes but {_LOOPBACK_POOL_PREFIX}0.0/16 has only {254 * 256} addresses")
+    return {nid: f"{_LOOPBACK_POOL_PREFIX}{i // 254}.{i % 254 + 1}" for i, nid in enumerate(ordered)}
 
 
 def traffic_route_ips(topology: TopologyConfig) -> dict[str, tuple[str, str]]:

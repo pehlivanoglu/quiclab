@@ -56,6 +56,8 @@ from quiclab.orchestrator.shaping import (
     live_aqm_commands,
     live_shaping_commands,
     offload_disable_commands,
+    pfifo_limit,
+    pfifo_limit_command,
     shaping_commands,
 )
 from quiclab.orchestrator.scenario_runner import EventLog, ScenarioRunner
@@ -66,6 +68,7 @@ from quiclab.runtime import (
     default_run_id,
     default_runs_dir,
     edge_interfaces,
+    TESTBED_NODES,
     node_loopback_ips,
     traffic_route_ips,
     validate_run_id,
@@ -195,7 +198,10 @@ class MininetBackend:
         _modprobe_modules(topology, scenario)
 
         net = Mininet(controller=None, build=False, autoSetMacs=True)
-        record = RunRecord(run_id=run_id, run_dir=run_dir, loopback_ips=node_loopback_ips(topology))
+        loopback_ips = node_loopback_ips(topology)
+        if len(loopback_ips) > TESTBED_NODES:
+            raise OrchestratorError(f"the testbed takes at most {TESTBED_NODES} nodes, the topology has {len(loopback_ips)}")
+        record = RunRecord(run_id=run_id, run_dir=run_dir, loopback_ips=loopback_ips)
         processes: list[tuple[str, subprocess.Popen]] = []
         clients: dict[str, subprocess.Popen] = {}
         runner = None
@@ -572,6 +578,7 @@ def _launch_publishers(net, topology: TopologyConfig, record: RunRecord, start_u
             f"--workers={workers}",
             f"--start_unix_us={start_unix_us}",
             f"--send_buffer_ms={publisher.send_buffer_ms}",
+            *(["--copa_rtt_standing"] if publisher.copa_rtt_standing else []),
             f"--out_dir={out_dir}",
             *(["--pkt_log=true"] if pkt_log else []),
             *pause_argv(topology, scenario, pid),
@@ -1043,12 +1050,21 @@ def apply_live_link_shaping(
     spec: DirectionSpec,
     previous: DirectionSpec,
     run: CommandRunner,
+    pfifo: tuple[int, float] | None = None,
 ) -> None:
-    """Change one link direction in place without flushing its qdisc chain."""
+    """Change one link direction in place without flushing its qdisc chain. pfifo: (limit, Mb/s it was planned for) of the
+    direction's queue, which then keeps its length in time."""
     edge = edge_interfaces(topology)[link_index]
     node_id, iface = (edge.a, edge.a_iface) if direction == "forward" else (edge.b, edge.b_iface)
+
+    def change(old: DirectionSpec, new: DirectionSpec) -> list[str]:
+        out = live_shaping_commands(iface, old, new)
+        if pfifo and old.bandwidth_mbps != new.bandwidth_mbps:
+            out.append(pfifo_limit_command(iface, new, pfifo_limit(*pfifo, new.bandwidth_mbps)))
+        return out
+
     try:
-        commands = live_shaping_commands(iface, previous, spec)
+        commands = change(previous, spec)
     except ValueError as error:
         raise OrchestratorError(f"{node_id}: {error}") from error
 
@@ -1062,7 +1078,7 @@ def apply_live_link_shaping(
         apply(commands)
     except OrchestratorError:
         try:
-            apply(live_shaping_commands(iface, spec, previous))
+            apply(change(spec, previous))
         except OrchestratorError as rollback_error:
             _log.error("failed to restore %s %s shaping: %s", node_id, iface, rollback_error)
         raise
@@ -1127,12 +1143,19 @@ class LiveNetwork:
             self.links[(index, "forward")] = forward
             self.links[(index, "reverse")] = reverse
         self.queues = {rid: scenario.router_queue(rid) for rid in topology.routers}
+        self._planned = dict(self.links)              # the rates that the limits of the pfifo queues were planned for
+
+    def _pfifo(self, index: int, direction: str) -> tuple[int, float] | None:
+        link, rate = self.topology.links[index], self._planned[(index, direction)].bandwidth_mbps
+        node, peer = (link.from_, link.to) if direction == "forward" else (link.to, link.from_)
+        queue = self.queues[node].on(peer) if node in self.queues else RouterQueue()
+        return (queue.queue_limit_packets, rate) if queue.aqm == "pfifo" and queue.queue_limit_packets and rate else None
 
     def set_link(self, index: int, direction: str, spec: DirectionSpec) -> None:
         with self._lock:
             previous = self.links[(index, direction)]
             if spec != previous:
-                apply_live_link_shaping(self.topology, index, direction, spec, previous, self._run)
+                apply_live_link_shaping(self.topology, index, direction, spec, previous, self._run, self._pfifo(index, direction))
                 self.links[(index, direction)] = spec
 
     def set_queue(self, router_id: str, queue: RouterQueue) -> None:

@@ -99,6 +99,8 @@ class PublisherConfig(_StrictBase):
     stats_ms: int = Field(default=50, gt=0)
     # After this time a frame is cancelled in QUIC if no byte of it has left, and not sent again if all have. 0 = never.
     send_buffer_ms: int = Field(default=500, ge=0, le=60_000)
+    # mvfst's copaUseRttStanding: Copa measures its queue with the lowest RTT of the last half RTT, not with the latest one.
+    copa_rtt_standing: bool = False
     # QUIC worker threads (one EventBase each); unset: one per subscriber.
     workers: int | None = Field(default=None, gt=0, le=256)
 
@@ -106,6 +108,8 @@ class PublisherConfig(_StrictBase):
     def _check(self) -> "PublisherConfig":
         if len(set(self.ladder_kbps)) != len(self.ladder_kbps):
             raise ValueError("ladder_kbps has duplicate renditions")
+        if self.copa_rtt_standing and self.cc_algo != "copa":
+            raise ValueError("copa_rtt_standing is a setting of copa")
         if self.gop_ms * self.fps < 1000:
             raise ValueError("gop_ms must hold at least one frame at this fps")
         return self

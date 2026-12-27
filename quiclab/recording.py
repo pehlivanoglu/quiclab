@@ -55,6 +55,25 @@ def pauses(t: np.ndarray, lo: float, hi: float) -> list[tuple[float, float]]:
     return [(float(t[i]), float(t[i + 1])) for i in np.flatnonzero(np.diff(t) > PAUSE_S)]
 
 
+def simulated(run: Path) -> bool:
+    return (run / "sim" / "meta.json").exists()
+
+
+def _simulator(run: Path) -> list[str]:
+    """In place of _host and _network: a simulation has no machine that can be too slow. Its network is made from the scenario itself"""
+    with (run / "gtq-health.csv").open() as f:
+        health = {r[0]: r[1] for r in csv.reader(f) if len(r) > 1}
+    why = [f"router trace: {health.get('invalid_reasons')}"] if health.get("gt_q_invalid") != "0" else []
+    late = json.loads((run / "sim" / "meta.json").read_text()).get("late_arrivals")
+    return why + [f"{late} packets were written down too late (sim/meta.json)"] * (late != 0) + _traces(run)
+
+
+def _traces(run: Path) -> list[str]:
+    with (run / "router-trace" / "interfaces.csv").open() as f:
+        return [f"no packet trace of {r['iface']}" for r in csv.DictReader(f)
+                if not any((run / "router-trace").glob(f"{r['iface']}-packets.*"))]
+
+
 def _host(run: Path) -> list[str]:
     """The machine and the router tracer."""
     with (run / "gtq-health.csv").open() as f:
@@ -71,9 +90,7 @@ def _host(run: Path) -> list[str]:
             why.append(f"{key.split('.')[0]} kept its planned rate in only {float(v):.0%} of the time")
     if not health.get("cpu_idle_min") or float(health["cpu_idle_min"]) < CPU_IDLE:
         why.append(f"host CPU idle only {health.get('cpu_idle_min') or '(unknown)'} in the busiest second")
-    with (run / "router-trace" / "interfaces.csv").open() as f:
-        why += [f"no packet trace of {r['iface']}" for r in csv.DictReader(f)
-                if not any((run / "router-trace").glob(f"{r['iface']}-packets.*"))]
+    why += _traces(run)
     t, end = send_times(run)
     p = pauses(t, WARMUP_S, end)
     if p:
@@ -246,7 +263,7 @@ def fault(run_dir: Path) -> str:
             rows = list(csv.DictReader(f))
         start, end = (next(r for r in rows if r["event"] == x) for x in ("epoch", "end"))
         zero_us, zero_mono_us = (int(end[k]) / 1e3 - float(end["applied_s"]) * 1e6 for k in ("applied_unix_ns", "applied_mono_ns"))
-        why = _host(run) + _network(run, topology, scenario) + _events(rows) + _clients(run, topology, scenario, zero_us, zero_mono_us, float(end["applied_s"])) + _traffic(run, scenario)
+        why = (_simulator(run) if simulated(run) else _host(run) + _network(run, topology, scenario)) + _events(rows) + _clients(run, topology, scenario, zero_us, zero_mono_us, float(end["applied_s"])) + _traffic(run, scenario)
         moved = [int(r["applied_unix_ns"]) - int(r["applied_mono_ns"]) for r in (start, end)]
         if abs(moved[1] - moved[0]) / 1e3 > CLOCK_US:
             why.append(f"the wall clock moved {(moved[1] - moved[0]) / 1e6:.1f} ms during the run")

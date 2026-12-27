@@ -408,6 +408,8 @@ def test_run_finished_needs_the_end_row(tmp_path: Path) -> None:
     assert not run_finished(tmp_path)
     events.write_text("event,at_s\nepoch,0\nend,300\nteardown,\n")
     assert run_finished(tmp_path)
+    events.write_text("at_s,event\n0,epoch\n300,end\n")              # the simulator's order
+    assert run_finished(tmp_path)
 
 
 def test_remove_partial_run(tmp_path: Path) -> None:

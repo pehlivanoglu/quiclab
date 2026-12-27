@@ -557,10 +557,38 @@ def test_compact_traces_keeps_csv_without_pyarrow_or_on_mismatch(tmp_path, monke
     assert r["converted"] == 0 and r["errors"] and (d / "r1-eth2-packets.csv").exists()
     monkeypatch.undo()                 # pyarrow back; now force a read-back mismatch
     pytest.importorskip("pyarrow")
-    write = rt.write_packets
-    monkeypatch.setattr(rt, "write_packets", lambda table, trace_dir, iface: write(table.iloc[:1], trace_dir, iface))
-    r = rt.compact_traces(tmp_path)
-    assert r["failed"] == 1 and (d / "r1-eth2-packets.csv").exists()
-    assert not (d / "r1-eth2-packets.parquet").exists()
+    import pyarrow.parquet as pq
+    write = pq.ParquetWriter.write_table
+    wrong = (lambda self, x, **k: write(self, x.slice(0, 1), **k),                          # a row is missing
+             lambda self, x, **k: write(self, x.take([1, 0]), **k),                         # another order
+             lambda self, x, **k: [write(self, x, **k), write(self, x, **k)])               # a block too many
+    t["len"] = [1, 2]
+    t.to_csv(d / "r1-eth2-packets.csv", index=False)
+    for how in wrong:
+        monkeypatch.setattr(pq.ParquetWriter, "write_table", how)
+        r = rt.compact_traces(tmp_path)
+        assert r["failed"] == 1 and (d / "r1-eth2-packets.csv").exists()
+        assert not (d / "r1-eth2-packets.parquet").exists()
+
+
+def test_a_trace_in_many_blocks_is_the_same(tmp_path, monkeypatch):
+    """Converted in blocks and read as categories: the same rows, and the same matching input"""
+    pytest.importorskip("pyarrow")
+    import pandas as pd
+    d = tmp_path / rt.TRACE_DIR
+    d.mkdir()
+    n = 5000
+    t = pd.DataFrame({c: range(n) for c in rt.PACKET_FIELDS})
+    t["kind"], t["saddr"], t["daddr"] = ["dequeue", "drop"] * (n // 2), [f"10.0.0.{i % 7}" for i in range(n)], ["", "10.0.0.9"] * (n // 2)
+    t.to_csv(d / "r1-eth2-packets.csv", index=False)
+    monkeypatch.setattr(rt, "CONVERT_BLOCK", 10_000)
+    before = dict(rt.trace_tables(tmp_path, ["r1-eth2"]))["r1-eth2"]
+    assert rt.compact_traces(tmp_path)["errors"] == []
+    path = d / "r1-eth2-packets.parquet"
+    import pyarrow.parquet as pq
+    assert pq.ParquetFile(path).num_row_groups > 10 and rt.read_packets(path).equals(rt._typed(t))
+    after = dict(rt.trace_tables(tmp_path, ["r1-eth2"]))["r1-eth2"]
+    for x in (before, after):
+        assert (x.astype({c: str for c in ("kind", "saddr", "daddr")}) == t[x.columns]).all().all() and x["saddr"].dtype == "category"
 
 

@@ -1,19 +1,19 @@
 """Limits of the testbed's configuration layer lifted for simulation runs (item 5; 10,000 clients later).
 
-1. Address labels beyond 254 nodes / 254 traffic routes.
+1. Address labels beyond 254 traffic routes (those of the nodes are in quiclab.runtime since 2026-12-26).
 
-quiclab.runtime.node_loopback_ips (10.99.0.1-254) and traffic_route_ips (10.100.0.i / 10.101.0.i) refuse more
+quiclab.runtime.traffic_route_ips (10.100.0.i / 10.101.0.i) refuses more
 than 254 entries. The simulation only uses these addresses as labels (plan.txt, router-trace rows, GT-Q flow
 match); they are never assigned to an ns-3 interface (links use 10.0.0.0 - 10.98.255.0, quicsim.cc). The frozen
-tools import the two functions from quiclab.runtime at call time, so
-patching the module attributes covers them without changing any frozen file.
+tools import the function from quiclab.runtime at call time, so
+patching the module attribute covers them without changing any frozen file.
 
     import scale_ext      # before plan / scoring code runs; idempotent
     python3 simulation/simlab/scale_ext.py <script.py> [args]   # run a frozen script with the patches applied
 
-Rule: entries 1-254 get exactly the original addresses, so every run with at most 254 nodes / routes is
-unchanged; entry k > 254 continues in the same /16: 10.99.(j // 254).(j % 254 + 1) with j = k - 1, up to
-254 * 256 = 65,024 entries (10.100 / 10.101 alike for routes).
+Rule: entries 1-254 get exactly the original addresses, so every run with at most 254 routes is
+unchanged; entry k > 254 continues in the same /16: 10.100.(j // 254).(j % 254 + 1) with j = k - 1, up to
+254 * 256 = 65,024 entries (10.101 alike).
 
 2. Background flows per traffic event: quiclab.config.scenario caps flow_weights at 256 entries (the testbed's
 qtraffic sender); the simulation's sources have no such cap (quicsim traffic.h), and the v4 planner gives one
@@ -53,15 +53,7 @@ def _addr(prefix16: str, k: int) -> str:
     return f"{prefix16}.{j // 254}.{j % 254 + 1}"
 
 
-_orig_nodes = getattr(runtime.node_loopback_ips, "__wrapped_original__", runtime.node_loopback_ips)
 _orig_routes = getattr(runtime.traffic_route_ips, "__wrapped_original__", runtime.traffic_route_ips)
-
-
-def node_loopback_ips(topology):
-    ordered = [nid for nid in runtime.all_node_ids(topology) if nid not in topology.switches]
-    if len(ordered) <= 254:
-        return _orig_nodes(topology)
-    return {nid: _addr("10.99", i) for i, nid in enumerate(ordered, start=1)}
 
 
 def traffic_route_ips(topology):
@@ -140,9 +132,7 @@ def _cache_base_rtt() -> None:
 
 _cache_base_rtt()
 
-node_loopback_ips.__wrapped_original__ = _orig_nodes
 traffic_route_ips.__wrapped_original__ = _orig_routes
-runtime.node_loopback_ips = node_loopback_ips
 runtime.traffic_route_ips = traffic_route_ips
 
 if __name__ == "__main__":

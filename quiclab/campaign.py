@@ -6,6 +6,7 @@ A campaign folder holds
   status.json     what the campaign is doing (written after every step)
   campaign.log    what happened, with times
   STOP            put there by `run.py stop`: no new run starts
+  _part/          the simulation that is on now; it moves out when it has ended
 Bad recordings are in <campaign>-failed_runs.
 """
 from __future__ import annotations
@@ -36,6 +37,7 @@ BAD_IN_A_ROW = 3       # then something is wrong with the host
 DISK_WARN_GB, DISK_STOP_GB = 50, 20
 MEMORY_WAIT_S = 1800
 EXTRA_S = 35           # a run takes this much longer than its scenario: container, set-up, checks [pilots]
+SIM_S_PER_CLIENT = 3   # a simulated client costs this much time in a run of 180 s [100 clients: 2.2; 1000, from 10 s: about 4]
 LOCK = ROOT / ".runs" / ".campaign-lock"      # one campaign at a time on this host
 
 
@@ -47,6 +49,7 @@ class CampaignError(Exception):
 class Plan:
     """One run. expect: the planned events ({event, what, start_s, end_s, expect: clients that should be congested}).
     files: {name: text} put beside the recording, for example who shares which link.
+    simulator: options of simulation/quic/qrun.py when the run is simulated; None: it runs on the testbed.
     disturb: called with the container's name during the first recording only, to break it on purpose (experiments/audit.py)"""
     name: str
     topology: dict
@@ -55,6 +58,7 @@ class Plan:
     info: dict = field(default_factory=dict)
     files: dict[str, str] = field(default_factory=dict)
     disturb: Callable[[str], None] | None = None
+    simulator: tuple[str, ...] | None = None
 
 
 def run_once(runs_dir: Path, name: str, topology: Path, scenario: Path) -> bool:
@@ -63,6 +67,32 @@ def run_once(runs_dir: Path, name: str, topology: Path, scenario: Path) -> bool:
     status = subprocess.run([sys.executable, "-m", "quiclab", "--runs-dir", str(runs_dir), "run", "-c", str(topology),
                              "-s", str(scenario), "--run-id", name], cwd=ROOT, env={**os.environ, "QUICLAB_GTQ_LOGGING": "1"})
     return status.returncode == 0
+
+
+def simulate_once(runs_dir: Path, name: str, topology: Path, scenario: Path, seed: int, options: tuple[str, ...] = ()) -> bool:
+    """The same with the simulator, on one core; it waits while the testbed runs (simulation/batch_guard.py). A simulated run has its
+    `end` event from the beginning, so it is made in _part/ and moves out only when it is complete."""
+    from evaluation.truth import congestion
+    plan, part, run = (Path(runs_dir) / x / name for x in ("_gen", "_part", ""))
+    for old in (part, run):
+        remove_partial_run(old)
+    plan.mkdir(parents=True, exist_ok=True)
+    part.parent.mkdir(exist_ok=True)
+    shutil.copyfile(topology, plan / "topology.yaml")
+    shutil.copyfile(scenario, plan / "scenario.yaml")
+    child = subprocess.Popen([sys.executable, "simulation/batch_guard.py", "--what", name, "--cores", "1", "--", sys.executable,
+                              "simulation/quic/qrun.py", str(plan), str(part), "--seed", str(seed), *options], cwd=ROOT)
+    try:
+        if child.wait():
+            return False
+    except BaseException:
+        child.terminate()                # the guard ends the simulation with it
+        child.wait()
+        raise
+    (part / "code.json").write_text(json.dumps(code_version(), indent=1))
+    congestion.write(part)
+    part.rename(run)
+    return True
 
 
 def record(attempt: Callable[[], bool], run_dir: Path, expect=(), say: Callable[[str], None] = lambda x: print(x, flush=True)) -> list[str]:
@@ -228,7 +258,8 @@ class Campaign:
         if plan.disturb and plan.name not in self.disturbed:
             self.disturbed.add(plan.name)
             threading.Thread(target=plan.disturb, args=(f"quiclab-{plan.name}",), daemon=True).start()
-        ok = run_once(self.folder, plan.name, topology, scenario)
+        ok = (run_once(self.folder, plan.name, topology, scenario) if plan.simulator is None else
+              simulate_once(self.folder, plan.name, topology, scenario, plan.info["seed"], plan.simulator))
         if ok:
             for name, text in plan.files.items():
                 (self.folder / plan.name / name).write_text(text)
@@ -236,7 +267,8 @@ class Campaign:
 
 
 def planned_s(plans: list[Plan]) -> float:
-    return sum(float(p.scenario["duration_s"]) + EXTRA_S for p in plans)
+    return sum(float(p.scenario["duration_s"]) + EXTRA_S if p.simulator is None else
+               EXTRA_S + SIM_S_PER_CLIENT * len(p.topology["subscribers"]) * p.scenario["duration_s"] / 180 for p in plans)
 
 
 def duration_text(seconds: float) -> str:

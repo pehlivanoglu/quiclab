@@ -302,6 +302,21 @@ def live_aqm_commands(
     return commands
 
 
+MIN_PFIFO_PACKETS = 10
+
+
+def pfifo_limit(limit: int, planned_mbps: float, mbps: float) -> int:
+    """The limit of a pfifo after a change of the link rate: the same time as `limit` at the planned rate, never under 10 packets.
+    The simulator uses it too."""
+    return limit if mbps == planned_mbps else max(MIN_PFIFO_PACKETS, round(limit * mbps / planned_mbps))
+
+
+def pfifo_limit_command(iface: str, spec: DirectionSpec, limit: int) -> str:
+    """Change the limit in place: the packets that wait stay in the queue"""
+    parent = "10:1" if spec.delay_ms is not None or spec.loss_pct is not None else "5:1"
+    return f"tc qdisc change dev {iface} parent {parent} handle 20: pfifo limit {limit}"
+
+
 def live_shaping_commands(
     iface: str, previous: DirectionSpec, updated: DirectionSpec
 ) -> list[str]:

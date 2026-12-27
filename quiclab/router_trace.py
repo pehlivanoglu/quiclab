@@ -381,6 +381,7 @@ def unmatched_enqueues(raw: RawTrace, ifindex: int):
 # Packet tables are written as Parquet (zstd) when pyarrow is installed (user 2026-12-21: ~11x smaller than CSV,
 # read ~2x faster, lossless); older runs hold <iface>-packets.csv. Readers go through packets_path / packets_files /
 # read_packets and see the same DataFrame either way: string saddr / daddr ("" = none), int64 elsewhere.
+CONVERT_BLOCK = 64 << 20     # bytes of CSV converted at a time
 PACKETS_STEM = "{iface}-packets"
 STRING_FIELDS = ("kind", "saddr", "daddr")
 
@@ -434,12 +435,43 @@ def write_packets(table, trace_dir: Path, iface: str) -> Path:
     return path
 
 
-def read_packets(path: Path, usecols: list[str] | None = None):
-    """router-trace/<iface>-packets.{parquet,csv} as a DataFrame (-1 = no value); usecols: a column subset."""
+def read_packets(path: Path, usecols: list[str] | None = None, categories: bool = False):
+    """router-trace/<iface>-packets.{parquet,csv} as a DataFrame (-1 = no value); usecols: a column subset;
+    categories: texts as pandas categories, which need a fraction of the memory."""
     import pandas as pd
+    if categories:
+        texts = [c for c in usecols or PACKET_FIELDS if c in STRING_FIELDS]
+        if path.suffix == ".parquet":
+            import pyarrow.parquet as pq
+            return pq.read_table(path, columns=list(usecols) if usecols else None, read_dictionary=texts).to_pandas()
+        return pd.read_csv(path, usecols=usecols, dtype=dict.fromkeys(texts, "category"), keep_default_na=False)
     if path.suffix == ".parquet":
         return pd.read_parquet(path, columns=list(usecols) if usecols else None)
     return pd.read_csv(path, usecols=usecols, dtype={"saddr": str, "daddr": str}, keep_default_na=False)
+
+
+def _convert(csv_path: Path, pq_path: Path) -> None:
+    """The CSV as Parquet, then read both again and compare. In blocks: a link of 1000 clients has tens of millions of rows"""
+    import itertools
+
+    import pyarrow as pa
+    import pyarrow.csv as pc
+    import pyarrow.parquet as pq
+    schema = pa.schema([(c, pa.string() if c in STRING_FIELDS else pa.int64()) for c in PACKET_FIELDS])
+
+    def blocks():
+        with pc.open_csv(csv_path, read_options=pc.ReadOptions(block_size=CONVERT_BLOCK),
+                         convert_options=pc.ConvertOptions(column_types=schema, include_columns=schema.names, strings_can_be_null=False)) as f:
+            yield from f
+    with pq.ParquetWriter(pq_path, schema, compression="zstd", compression_level=3) as out:
+        for b in blocks():
+            if b.num_rows:
+                out.write_table(pa.Table.from_batches([b]), row_group_size=b.num_rows)
+    with pq.ParquetFile(pq_path) as back:
+        groups = (back.read_row_group(i) for i in range(back.num_row_groups))
+        for b, g in itertools.zip_longest((b for b in blocks() if b.num_rows), groups):
+            if b is None or g is None or not g.equals(pa.Table.from_batches([b])):
+                raise ValueError("Parquet table differs from the CSV")
 
 
 def compact_traces(run_dir: Path) -> dict:
@@ -461,10 +493,7 @@ def compact_traces(run_dir: Path) -> dict:
             out["skipped"] += 1
             continue
         try:
-            table = read_packets(csv_path)
-            write_packets(table, trace_dir, iface)
-            if not read_packets(pq_path).equals(_typed(table)):
-                raise ValueError("Parquet table differs from the CSV")
+            _convert(csv_path, pq_path)
             out["bytes_csv"] += csv_path.stat().st_size
             out["bytes_parquet"] += pq_path.stat().st_size
             csv_path.unlink()
@@ -709,11 +738,12 @@ def match_path(hops: dict[str, dict], send_us, size) -> dict[str, tuple["np.ndar
 
 
 def trace_tables(run_dir: Path, ifaces: list[str]):
-    """(iface, table with the columns match_run needs) of every traced egress, read one at a time."""
+    """(iface, table with the columns match_run needs) of every traced egress, read one at a time. Its texts are
+    categories: a link of 1000 clients has tens of millions of rows."""
     for iface in ifaces:
         path = packets_path(run_dir / TRACE_DIR, iface)
         if path.exists():
-            yield iface, read_packets(path, usecols=["kind", "t_enq_ns", "t_deq_ns", "t_drop_ns", "saddr", "daddr", "proto", "len"])
+            yield iface, read_packets(path, ["kind", "t_enq_ns", "t_deq_ns", "t_drop_ns", "saddr", "daddr", "proto", "len"], categories=True)
 
 
 def match_run(run_dir: Path, tables, flows: dict[str, tuple[str, str, str]]) -> dict[tuple[str, str], dict]:
@@ -721,8 +751,10 @@ def match_run(run_dir: Path, tables, flows: dict[str, tuple[str, str, str]]) -> 
     tables: iterable of (iface, packet table), read one at a time; flows as in health()."""
     hops: dict[str, dict[str, dict]] = {}
     for iface, table in tables:
+        # split once: comparing every address again for every flow took hours with 1000 clients
+        rows = table.groupby(["saddr", "daddr"], sort=False, observed=True).indices
         for sid, (_, src, dst) in flows.items():
-            h = flow_hop(table, src, dst)
+            h = flow_hop(table.iloc[rows[src, dst]], src, dst) if (src, dst) in rows else None
             if h is not None:
                 hops.setdefault(sid, {})[iface] = h
     out = {}
@@ -932,7 +964,7 @@ def health(run_dir: Path, *, on: bool, scenario=None, epoch_mono_ns: int = 0,
             hop = next((t.hops[iface] for t in tracers if iface in t.hops), None)
             if path.exists() and scenario is not None and hop is not None:
                 try:
-                    table = read_packets(path)
+                    table = read_packets(path, ["kind", "t_enq_ns", "t_deq_ns", "len"], categories=True)
                     sv = service_stats(table, epoch_mono_ns, capacity_timeline(scenario, hop),
                                        delay_timeline(scenario, hop))
                     values[f"{iface}.interdeq_ratio_p50"] = round(sv["gap_p50"], 3)

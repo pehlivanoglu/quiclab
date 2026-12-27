@@ -41,7 +41,6 @@ from quiclab.runtime import all_node_ids, edge_interfaces, node_loopback_ips, tr
 UNSHAPED_BPS = 10_000_000_000      # (FLAG) a direction without bandwidth: veth, effectively unlimited
 NETEM_LIMIT_P = 50_000             # (M) shaping.py _NETEM_LIMIT_PKTS: queue of a direction with netem, no AQM
 HTB_LEAF_LIMIT_P = 1_000           # (FLAG) rate-only direction without AQM: htb's default leaf, txqueuelen 1000
-MIN_PFIFO_P = 10                   # smallest pfifo limit after a rate fall, as experiments/pilot.py packets()
 SEGMENT = 1208                     # (M) TCP payload: 1208 + 52 = 1260 B IP packet, the testbed's 1232 B QUIC packet
 # Delayed-ACK profiles (receiver side, per client):
 #   spec     every 2 segments, at most 25 ms (spec 4 "close to mvfst"; the user found that assumption wrong)
@@ -157,7 +156,7 @@ def bg_ports(events: list, mode: str) -> list[int]:
     return out
 
 
-FAST_BPS = 100_000_000_000              # (P) user 2026-11-19: every link direction that is not a designed bottleneck
+FAST_BPS = 100_000_000_000              # (P) user 2026-11-19: every link direction without a rate in the scenario
 
 
 def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "full", ports: str = "global",
@@ -170,10 +169,7 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
                     rcvbuf=RCVBUF, init_cwnd=INIT_CWND, min_rto_ms=MIN_RTO_MS, connect_lead_s=CONNECT_LEAD_S,
                     **({"all_totals": 1} if fast_links else {}))
     ]
-    # fast links (stage C and the 300-client test; user 2026-11-19): a direction that is not a designed bottleneck
-    # (a shaped egress of v3-plan.json) never limits; testbed-counterpart plans keep the testbed's rates
-    bott = ({tuple(e["hop"].split("->")) for e in json.loads((tb_run / "v3-plan.json").read_text())["egress"].values()
-             if e.get("shaped")} if fast_links else set())
+    # fast links: a direction for which the scenario gives no rate must never limit (user, 2026-11-19)
     for nid in all_node_ids(topo):
         lines.append("node " + kv(name=nid))
 
@@ -195,7 +191,7 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
             if spec.jitter_ms is not None or spec.loss_pct is not None:
                 raise Unsupported(f"jitter / loss on {link.from_}-{link.to}")
         rate = lambda s: int(s.bandwidth_mbps * 1e6) if s.bandwidth_mbps is not None else UNSHAPED_BPS  # noqa: E731
-        fast = lambda a, b, s: FAST_BPS if fast_links and (a, b) not in bott else rate(s)  # noqa: E731
+        fast = lambda a, b, s: FAST_BPS if fast_links and s.bandwidth_mbps is None else rate(s)  # noqa: E731
         lines.append("link " + kv(a=edge.a, b=edge.b, rate_ab=fast(edge.a, edge.b, fwd), rate_ba=fast(edge.b, edge.a, rev),
                                   delay_ab=_secs(fwd.delay_ms), delay_ba=_secs(rev.delay_ms)))
         for nid, peer, iface, spec in ((edge.a, edge.b, edge.a_iface, fwd), (edge.b, edge.a, edge.b_iface, rev)):
@@ -218,7 +214,7 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
             moves = changes.get((nid, peer), [])
             if aqm == "pfifo" and moves and spec.bandwidth_mbps is not None:   # the limit stays the same time
                 for _, bps in moves:
-                    limit_at[(nid, peer), bps] = limit if bps == rate(spec) else max(MIN_PFIFO_P, round(limit * bps / rate(spec)))
+                    limit_at[(nid, peer), bps] = shaping.pfifo_limit(limit, rate(spec), bps)
                 extra["limit_max_p"] = max([limit] + [limit_at[(nid, peer), bps] for _, bps in moves])
             if aqm == "red" and moves:
                 raise Unsupported(f"rate change on {nid}->{peer} with RED (its thresholds are bytes)")
@@ -402,8 +398,8 @@ def main(argv: list[str]) -> None:
                     help="background source ports: global (stages A / B), route (stage C), reuse (stage C, pfifo "
                          "without GT-Q only; sockets open at each source's start)")
     ap.add_argument("--fast-links", action="store_true",
-                    help="every link direction that is not a designed bottleneck at 100 Gb/s, and queue totals of every "
-                         "queue disc (stage C and the 300-client test only; never for a testbed-counterpart run)")
+                    help="every link direction without a rate in the scenario at 100 Gb/s, and queue totals of every "
+                         "queue disc (large runs only, never for a testbed-counterpart run)")
     a = ap.parse_args(argv)
     lines = build(a.testbed_run, a.sim_run, a.seed, a.ack, a.trace, a.ports, a.fast_links)
     (a.sim_run / "sim").mkdir(parents=True, exist_ok=True)

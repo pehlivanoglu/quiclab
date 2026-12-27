@@ -878,6 +878,8 @@ class QuicVideoClient : public ns3::Application {
   void StopApplication() override {
     stopped_ = true;  // data still in flight after the run's end is not recorded (files are closed)
     statsEv_.Cancel();
+    OnStats();        // the last sample, as Client.cpp stop(); it plans a next one
+    statsEv_.Cancel();
     connectEv_.Cancel();
     frames_.close();
     play_.close();

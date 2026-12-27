@@ -38,6 +38,7 @@
 
 DEFINE_string(host, "0.0.0.0", "listen address");
 DEFINE_int32(port, 4433, "listen UDP port");
+DEFINE_bool(copa_rtt_standing, false, "copa: queue from the lowest RTT of the last half RTT (mvfst copaUseRttStanding)");
 DEFINE_string(cc, "bbr", "mvfst congestion controller (bbr, bbr2, bbr3, copa, cubic, newreno, ...)");
 DEFINE_string(ladder_kbps, "500,1000,2500,5000,8000,12000", "allowed renditions");
 DEFINE_int32(fps, 30, "frames per second");
@@ -990,6 +991,7 @@ int main(int argc, char** argv) {
   ts.defaultCongestionController = *cc;
   ts.pacingEnabled = true;
   ts.idleTimeout = std::chrono::seconds(30);
+  ts.copaUseRttStanding = FLAGS_copa_rtt_standing;
   if (FLAGS_owd) {
     // Ask clients for per-packet receive timestamps in their ACKs (OwdRecorder).
     ts.maybeAckReceiveTimestampsConfigSentToPeer =

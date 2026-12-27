@@ -311,3 +311,26 @@ def test_red_burst_lowered_to_what_the_kernel_accepts_at_high_rate():
         assert w > 0 and hi.bit_length() + w < 32 and lo.bit_length() + w < 32
         assert S._red_wlog(lo, b + 1, S._RED_AVPKT) + hi.bit_length() >= 32   # the largest accepted burst
     assert S._red_wlog(1553456, 2158, 1200) == 10                              # the refused G1 setting
+
+
+def test_a_pfifo_keeps_its_length_in_time_when_the_rate_changes():
+    from quiclab.config.scenario import Scenario
+    from quiclab.config.schema import TopologyConfig
+    from quiclab.orchestrator.mininet_backend import LiveNetwork
+    topology = TopologyConfig.model_validate({
+        "publishers": {"p": {}}, "routers": {"r": {}}, "subscribers": {c: {"connects_to": "p"} for c in "ab"},
+        "links": [{"from": "p", "to": "r"}, {"from": "r", "to": "a"}, {"from": "r", "to": "b"}]})
+    scenario = Scenario.model_validate({
+        "duration_s": 20, "links": [{"from": "r", "to": c, "forward": {"bandwidth_mbps": 12}} for c in "ab"],
+        "routers": {"r": {"egress": {"a": {"aqm": "pfifo", "queue_limit_packets": 150},
+                                     "b": {"aqm": "codel", "queue_limit_packets": 1000}}}},
+        "events": [{"at_s": t, "type": "link", "from": "r", "to": c, "bandwidth_mbps": m}
+                   for c in "ab" for t, m in ((5, 1.5), (8, 0.7), (12, 12))]})
+    ran = []
+    network = LiveNetwork(topology, scenario, lambda node, command: ran.append(command) or (0, ""), None)
+    for e in scenario.events:
+        network.apply_event(e)
+    limits = [c for c in ran if "pfifo" in c]
+    assert [c.split()[-1] for c in limits] == ["19", "10", "150"]          # as in the simulator (test_sim_plan.py)
+    assert all(c.startswith("tc qdisc change dev") and "parent 5:1 handle 20:" in c for c in limits)
+    assert len(ran) == 9 and "rate 1.5mbit" in ran[0]
