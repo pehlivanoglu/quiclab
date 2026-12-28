@@ -1,0 +1,49 @@
+# Recordings to train a learned detector on
+
+Approved by the user on 28 December 2026. Code: `experiments/training.py`, suite `training`. Tests: `tests/unit/test_training_suite.py`.
+
+**Rule: the 26 emulation and 6 simulation scenarios of the campaign are the test and are never used for training or for settings.** Many rows of one run look alike, so the unit is the run, not the row.
+
+## The runs
+
+15 kinds, each drawn 4 times: 60 runs of 300 s, about 5.6 hours. The seed is the draw, so `-r1` and `-r2` are different scenarios, not repetitions. Draws 1 to 3 are for training (45 runs), draw 4 is for validation (15 runs): the settings of the model and the alarm threshold. Every fourth draw after that is for validation too.
+
+| Kind | What happens | What the model should learn |
+|---|---|---|
+| E1 | Load grows for about 20-60 s to a floor load of 105-125 % | A slow start; the test has none |
+| E2 | Poisson UDP, floor load 105-140 % | A hard, fast start |
+| E3 | 1-3 long downloads | A queue that rises and falls |
+| E4 | Many TCP flows, one per 0.6-1.5 Mb/s, at most 100 | A crowded link |
+| E5 | UDP to 90-115 % and TCP, one flow per 8-20 Mb/s | The usual mix |
+| E6 | 90-105 %, with the video at top quality | Mild and serious congestion, where the rules are weak |
+| E7 | The rate falls to 10-70 % | A phone's link |
+| E8 | The rate changes every 2-4 s between 15 and 70 %; outside the events between 85 and 100 % | A phone that moves |
+| E9 | A third of the viewers at first, the others in waves; all at top quality need 110-140 % | Congestion by the video alone |
+| E10 | CoDel, PIE or RED under TCP, one flow per 1-3 Mb/s | Little delay, much loss |
+| E11 | Every link moves by itself up to 85 % | Short queues are no congestion |
+| E12 | Video alone, 35-60 % of the link; three viewers join later | The queue of the keyframes |
+| E13 | The path delay steps by 20-120 ms | Delay without a queue |
+| E14 | Half of the clients with 0.1-0.5 % loss or 2-8 ms jitter | Loss without congestion |
+| E15 | The rate changes to 78-130 % | A harmless change |
+
+The labels come from the recording ([ground truth](ground-truth.md)), never from this table. E13 steps the delay, so late frames can be labelled there, but not with the cause `network`.
+
+## What is drawn
+
+| Item | Values |
+|---|---|
+| Links | 1-4 (E9: 1-2), beside each other; in some runs with 2 or more also a core link above them |
+| Rate | 8-300 Mb/s, core up to 400; from the video share (15 % up to 10 points below the calm load). Never the rate of a link in the test |
+| Calm load | 50-65 % with the video at top quality; E9 45-60 % without the video |
+| Clients | 8-16 and `ctrl`; top quality 2, 5 or, at most two per link, 10 Mb/s |
+| Path delay | 5-100 ms one way, for each client |
+| Queue | One per run, settings as in the [scenarios](scenarios.md); the draws of a kind take different ones. fq_codel only in E4, E7, E8, E9 and the calm kinds: elsewhere it protects the video. No RED in E7 and E8, because its thresholds do not follow the rate |
+| Controllers | Each client: BBR 50 %, CUBIC 25 %, Copa 25 %. Never CUBIC with loss or Copa with jitter |
+| Keyframes | Together in half of the runs, at drawn moments in the others |
+| Events | 4-6 of 3-30 s (E1: 3-4 of 25-65 s), fewer when they do not fit. At least 25 s between two; no client has two congested links |
+
+E11 to E15 have no web transfers in the background: these congest a link for a moment.
+
+## Is it enough?
+
+Not known beforehand. Train with 15, 30 and 45 runs and compare on the validation runs. When 45 is still clearly better than 30, record more draws in the same folder: `--repeat 8`.

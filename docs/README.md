@@ -17,6 +17,7 @@ parts removed.
 | [TODO.md](TODO.md) | open work |
 | [NOTES.md](NOTES.md) | decisions, working rules, verified facts |
 | [design/experiment-matrix.md](design/experiment-matrix.md) | the K8 campaign, starting point for the new one: which scenarios and why ([references](design/experiment-matrix-references.md)) |
+| [design/training.md](design/training.md) | the recordings to train a learned detector on: 15 kinds of run, drawn at random |
 | [design/testbed.md](design/testbed.md) | traffic, link sizing, events, queues |
 | [design/abr.md](design/abr.md) | bitrate adaptation of the sender: rule, logs, tests |
 | [design/ground-truth.md](design/ground-truth.md) | when a client counts as congested |
@@ -35,7 +36,7 @@ quiclab/
 ├── quiclab/         Python package (`python -m quiclab`): topology, scenario, running, recording; web/ = browser pages
 ├── qvideo/          C++ video sender, client and traffic generator (mvfst)
 ├── simulation/      ns-3 simulation; batch_guard.py keeps batches away from testbed runs
-├── experiments/     what we run: run.py starts every campaign; emulation.py and simulation.py = the scenarios, parts.py = what they share; pilot.py, audit.py; k8/ (last campaign)
+├── experiments/     what we run: run.py starts every campaign; emulation.py and simulation.py = the scenarios, training.py = recordings to train a detector on, parts.py = what they share; pilot.py, audit.py; k8/ (last campaign)
 ├── evaluation/      what we compute from a recorded run: campaign.py evaluates a campaign, viewer/ shows it in the browser
 │   ├── truth/       who was congested, when, why and on which link; the ground truths of the baseline papers
 │   ├── detector/    GCC-based detector

@@ -95,6 +95,11 @@ The rule stays as it is (`design/ground-truth.md`, section 6). It is a good esti
 - [x] **Second detector beside the unchanged GCC: GCC + 30 ms** (approved by the user and built 2026-12-28, `evaluation/detector/gcc_30ms.py`, [rules](design/detector-scoring.md)). First trial on repetition 1: found 86 % instead of 88 %, false alarms 52 instead of 190 per clear hour. The rule was chosen on those runs
   - [ ] Report it on runs that were not used to choose it: repetition 2 and later, and the simulation
   - [ ] Compare with the same rule without GCC: in the trial 50 ms alone found 86 % with 14 false alarms. What does GCC add?
+- [ ] **Learned detector (approved by the user, 2026-12-28)** ([training recordings](design/training.md), suite `training`)
+  - [ ] User starts the 60 runs (`--repeat 4`, about 5.6 h)
+  - [ ] Train a small model of trees on what the sender knows; settings and alarm threshold only on the validation draws
+  - [ ] Learning curve with 15, 30 and 45 runs: when 45 is still clearly better than 30, draw more seeds
+  - [ ] Only then the test: the 26 + 6 scenarios of the campaign, with the same scorer, beside GCC and GCC + 30 ms
 - [ ] Controlled pairs, same path: Copa with and without jitter; synchronised and shifted keyframes
 - [ ] **Check in the pilot (user, 2026-12-26): Copa gets almost no frames through in congestion.** In the Copa test, before the bitrate adaptation, 11-15 % of the congested clients' frames arrived during the 10 s event, in both settings; 41-51 % never left the sender and 38-47 % were sent, lost a packet and were not sent again (the limit for that was 500 ms, now 600 ms). Look again with the adaptation: it lowers the load, but that may not be enough. Found on 2026-12-26 (test B7, `design/abr.md`, section 6): without any other traffic, too, Copa sends 3.3 times what a slow link carries and loses most frames. Whether it also loses its share to UDP and TCP is not examined
 - [ ] Copa: the user wants both settings tested (2026-12-26), mvfst's default and `copaUseRttStanding`. Suite `copa`: 4 runs of 80 s, with and without jitter, everything else the same. The user starts it; then choose one for the campaign (server option `copa_rtt_standing`)
