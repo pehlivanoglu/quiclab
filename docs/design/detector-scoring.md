@@ -32,6 +32,29 @@ A detector writes `<RUN>/detector/<name>.csv` with `run_id, client_id, t_on, t_o
 
 Repeated runs of a configuration (`-r1`, `-r2`) are added up. The result is the mean over configurations, in total, per congestion controller and per queue type.
 
+## By harm
+
+Approved by the user, 27 December 2026. `evaluation/scoring/harm.py`, part of the campaign evaluation: `harm.csv` has the means over configurations, `harm-runs.csv` every run. The levels are in the [ground truth](ground-truth.md), 4.10.
+
+- **Main result:** share of the *harmful* network congestions that were found, and the **warning time**: from the alarm to the moment the first missed frame should have been shown
+- **Found in time:** found, and the alarm came before that moment
+- Mild and serious congestions stand in rows of their own
+- Beside every false alarm: how much of the buffer was used up around it (`buffer_used`)
+
 ## By cause
 
 The scorer splits the congestions by what started them (`evaluation/truth/cause.py`, [ground truth](ground-truth.md) section 6). **Network** congestions are the main result. **Slow sender** and **other** stand beside it: there is no queue that a delay-based detector could see.
+
+## What was there at a false alarm
+
+`evaluation/scoring/false_alarms.py`, part of the campaign evaluation. It explains the false alarms and changes no score. The facts come from the client's own packets that the sender learned about in the 0.5 s before the alarm. Every false alarm gets the first kind that is true:
+
+| Kind | When |
+|---|---|
+| early | the latency started to rise (`t_rise`) at most 1 s later |
+| short delay | a frame sent up to 0.5 s before or after the alarm was 50 ms or more over normal, but no congestion followed |
+| router queue | the waiting time in routers grew by 5 ms or more |
+| other delay | the packets' delay grew by 5 ms or more, but not in a router: jitter |
+| nothing | none of these |
+
+Queues are common, also without an alarm. So every share stands beside the same share at random clear moments of the same clients, three for each false alarm. Only what is more frequent at the alarms explains them. `false-alarms.csv` has every alarm, `false-alarms-runs.csv` the numbers of every run, `false-alarms-summary.csv` the means over configurations.

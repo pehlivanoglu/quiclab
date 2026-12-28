@@ -9,7 +9,8 @@ sys.path.insert(0, str(QL))
 from evaluation.scoring import detector as S  # noqa: E402
 
 # clear from 3 to 100 s, but for one congestion: rise 10.0, label 10.3-15.0
-ONE = [{"t_rise": 10.0, "t_onset": 10.3, "t_end": 15.0, "start": "network"}]
+HARM = {"normal_ms": 50.0, "max_increase_ms": 130.0, "t_miss_600": "", "t_miss_400": "", "t_miss_300": 11.5}
+ONE = [{"t_rise": 10.0, "t_onset": 10.3, "t_end": 15.0, "start": "network", **HARM}]
 LINE = [(3.0, 10.2, "clear"), (10.2, 10.3, "ambiguous"), (10.3, 15.0, "congested"), (15.0, 60.0, "clear"), (60.0, 61.0, "ambiguous"),
         (61.0, 100.0, "clear")]
 
@@ -54,11 +55,19 @@ def test_delays_clear_time_and_cover():
 
 @pytest.mark.parametrize("gap,congestions", [(0.9, 1), (1.0, 2), (3.0, 2)])
 def test_close_episodes_are_one_congestion(gap, congestions):
-    second = {"t_rise": 15 + gap - 0.1, "t_onset": 15 + gap, "t_end": 20.0, "start": "slow sender"}
+    second = {"t_rise": 15 + gap - 0.1, "t_onset": 15 + gap, "t_end": 20.0, "start": "slow sender", **HARM}
     line = [(3.0, 10.3, "clear"), (10.3, 15.0, "congested"), (15.0, 15 + gap, "clear"), (15 + gap, 20.0, "congested"), (20.0, 100.0, "clear")]
     r = score(15.7, episodes=[*ONE, second], line=line)
     assert len(r["congestions"]) == congestions and r["congestions"][0]["start"] == "network"
     assert r["false"] == (0 if gap == 0.9 else 1)              # in a short gap it belongs to the congestion
+
+
+def test_joined_episodes_have_the_worst_harm_and_the_first_miss():
+    first = ONE[0] | {"max_increase_ms": float("nan")}
+    second = ONE[0] | {"t_rise": 15.4, "t_onset": 15.5, "t_end": 20.0, "max_increase_ms": 300.0, "t_miss_400": 16.0, "t_miss_300": 15.8}
+    c, = score(episodes=[first, second])["congestions"]
+    assert (c["max_increase_ms"], c["t_miss_600"], c["t_miss_400"], c["t_miss_300"]) == (300.0, "", 16.0, 11.5)
+    assert (c["level_600"], c["level_400"], c["level_300"]) == ("serious", "harmful", "harmful")
 
 
 def test_chance_grows_with_the_number_of_alarms():

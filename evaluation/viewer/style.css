@@ -256,6 +256,8 @@ h3 { font-size: 15px; margin: 0 0 8px; }
 .bars .track { background: #eeede8; border-radius: 4px; height: 16px; position: relative; }
 .bars .fill { background: var(--s1); border-radius: 0 4px 4px 0; height: 100%; }
 .bars .trivial .fill, .bars .fill.trivial { background: #a3a199; }
+h3.next { margin-top: 18px; }
+.bars .fill.false-alarm { background: #e34948; }
 .bars .whisker { border: solid var(--ink); border-width: 0 1px; height: 8px; position: absolute; top: 4px; }
 .bars .whisker::before { background: var(--ink); content: ""; height: 1px; left: 0; position: absolute; right: 0; top: 3.5px; }
 .bars .num { font-variant-numeric: tabular-nums; text-align: right; }

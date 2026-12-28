@@ -83,6 +83,15 @@ The user wants these in the paper. Measured on pilot `.runs/2026-12-25_2249_gt-p
 
 **5. Keyframes at the same moment cause most false alarms of GCC.** Audit runs: when the keyframes of the clients are shifted, the false alarms per hour of clear time fall from 819 to 3 (BBRv2), 809 to 0 (BBRv3), 132 to 0 (Copa) and 96 to 0 (CUBIC).
 
+**What the labelled congestions do to the viewer** (27 December 2026; 26 emulation runs, one repetition; computed for a player that shows every frame 600 ms after production):
+
+- Nearly all missed frames (99.9 % or more) lie inside labelled congestions, so the label misses almost no harm
+- A frame was missed in 68 % of the 3883 network congestions, in 11 % of the 422 of a slow sender, and in 1-2 % of the episodes shorter than 1 s
+- From the rise of the latency to the first missed frame: median 0.9 s
+- GCC finds 92 % of the harmful network congestions and 77 % of the others. Where it finds a harmful one, the first frame is missed 0.7 s after the alarm (median)
+
+**What is there at GCC's false alarms** (same runs, 9576 alarms): a real but short router queue. It grew by 42 ms in the 0.5 s before (median), and by 30 ms or more at about 80 % of the alarms, against 12 % of random clear moments. In 72 % a frame was 50 ms or more late, against 30 %. None came without a growing queue.
+
 ### To disclose in the paper
 
 - GT-L uses the same packet timing that a delay-based detector reads.

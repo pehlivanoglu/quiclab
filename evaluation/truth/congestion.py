@@ -25,6 +25,8 @@ from quiclab.config.schema import load_topology
 from evaluation.truth import common as C
 
 LATE, MIDDLE, CLEAR = 2, 1, 0       # state of a frame (4.4)
+PLAYER_MS = (600, 400, 300)         # delay of the player for the levels of harm (4.10): the main one, then two shorter ones
+LEVELS = ("mild", "serious", "harmful")
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,19 @@ def normal_of(s: Session, p: Params) -> float | None:
     return float(np.percentile(lat, p.base_pct)) if len(lat) >= p.min_frames else None
 
 
+def first_miss(send: np.ndarray, latency_ms: np.ndarray, player_ms: float) -> float | str:
+    """4.10: when the first frame that was not there in time should have been shown; "" without such a frame"""
+    missed = latency_ms > player_ms
+    return float(send[np.argmax(missed)] + player_ms / 1000) if missed.any() else ""
+
+
+def level(normal_ms: float, max_increase_ms: float, t_miss: float | str, player_ms: float) -> str:
+    """4.10: what a congestion did to a player that shows every frame player_ms after it was made"""
+    if t_miss != "":
+        return "harmful"
+    return "serious" if max_increase_ms >= (player_ms - normal_ms) / 2 else "mild"
+
+
 def label(s: Session, normal: float, p: Params) -> tuple[list[dict], list[tuple[float, float, str]]]:
     """4.4-4.9: (episodes, timeline). The late frames of an episode are given as positions in the session (`late`)."""
     if not len(s.send):
@@ -98,6 +113,7 @@ def label(s: Session, normal: float, p: Params) -> tuple[list[dict], list[tuple[
             "max_increase_ms": float(inc[np.isfinite(inc)].max()) if np.isfinite(inc).any() else math.nan,
             "late_frames": int(late.sum()), "missing_frames": int(np.isinf(lat).sum()),
             "miss": int((lat * 1000 > p.deadline_ms).any()),
+            **{f"t_miss_{d}": first_miss(s.send[first:after], lat * 1000, d) for d in PLAYER_MS},
             "server_pause": int(any(a < t_end and b > t_on for a, b in s.pauses)),
             "open_at_end": int(back is None), "late": first + np.flatnonzero(late)})
 
@@ -181,7 +197,7 @@ def load(run: Path, p: Params) -> dict[str, Session]:
 # ---------------------------------------------------------------- output (section 5)
 
 EPISODE = ("run_id", "client_id", "t_rise", "t_onset", "t_end", "normal_ms", "max_increase_ms", "late_frames", "missing_frames",
-           "miss", "server_pause", "open_at_end")
+           "miss", "server_pause", "open_at_end", *(f"t_miss_{d}" for d in PLAYER_MS))
 CLIENT = ("run_id", "client_id", "status", "normal_ms", "frames", "missing_frames", "congested_s", "ambiguous_s", "clear_s")
 
 

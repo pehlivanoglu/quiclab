@@ -242,7 +242,7 @@ async function openResults(r, g, host) {
   controls.querySelector("#r-vs").value = vsName;
   controls.querySelector("#r-split").onchange = (e) => change({ split: e.target.value });
   controls.querySelector("#r-vs").onchange = (e) => change({ vs: e.target.value });
-  root.append(controls, congestionPanel(d, vs, split), detectorPanel(d, vs, split), groupingPanel(d, vs, split, links, change), planPanel(d), healthPanel(d));
+  root.append(controls, congestionPanel(d, vs, split), detectorPanel(d, vs, split), harmPanel(d, vs, split), falseAlarmPanel(d, split), groupingPanel(d, vs, split, links, change), planPanel(d), healthPanel(d));
   root.append(node(`<div class="panel"><h3>Tables as CSV</h3><div class="files">${d.files.map((f) =>
     `<a href="/api/csv?${new URLSearchParams({ campaign: d.campaign, file: f })}" download="${esc(d.campaign)}-${esc(f)}">${esc(f)}</a>`).join("")}</div></div>`));
   host.replaceChildren(root);
@@ -326,6 +326,48 @@ function detectorPanel(d, vs, split) {
     (x) => `<td>${esc(x.run_id)}</td><td class="l">${esc(x.client_id)}</td><td class="l">${esc(x.start)}</td><td>${num(x.t_rise, 1)}</td><td>${num(x.congested_s, 1)}</td><td class="l">${
       x.late ? "later than 1 s" : "none"}</td>`,
     (x) => ["run", d.campaign, x.run_id, { ...around(x.t_rise, x.t_end), client: x.client_id }]));
+  return p;
+}
+const LEVEL = { mild: "mild: less than half of the buffer used", serious: "serious: half or more, no frame missed", harmful: "harmful: a frame was not there in time" };
+function harmPanel(d, vs, split) {
+  if (!d.harm) return node(`<section class="panel"><h3>By harm to the viewer</h3><p class="muted">Score the campaign again to see the levels of harm.</p></section>`);
+  const players = [...new Set(d.harm.map((x) => x.player_ms))].sort((a, b) => b - a);
+  const part = (ms) => table(`<th>${split === "all" ? "" : SPLITS[split]}</th><th class="l">Start</th><th class="l">Level</th><th>Congestions</th><th>Share</th><th>Found</th><th>By chance</th><th>Too late</th><th>Found before the first missed frame</th><th>Warning, median s</th><th>Warning, shortest 10 % s</th>`,
+    d.harm.filter((x) => x.group === split && x.player_ms === ms && x.congestions).map((x) => {
+      const o = vs ? same(vs.harm, x, "group", "value", "start", "player_ms", "level") || null : undefined;
+      return `<tr><td>${esc(splitName(x))}</td><td class="l">${esc(x.start)}</td><td class="l">${esc(LEVEL[x.level])}</td>${valueCell(x, "congestions", String, o)}${
+        ["share", "found", "chance", "late", "in_time"].map((k) => valueCell(x, k, pct, o)).join("")}${["warning_median_s", "warning_p10_s"].map((k) => valueCell(x, k, (v) => num(v, 2), o)).join("")}</tr>`;
+    }).join(""));
+  return node(`<section class="panel" id="p-harm"><h3>By harm to the viewer</h3>
+    <p class="muted">For a player that shows every frame ${players[0]} ms after it was made. The buffer is what is left of that time after the client's normal latency. Warning: from the alarm to the moment the first missed frame should have been shown. Without the congestions after a quality UP.</p>${part(players[0])}${
+    players.slice(1).map((ms) => `<details><summary>With a player delay of ${ms} ms (approximate: the server gives a frame up only after 500 ms)</summary>${part(ms)}</details>`).join("")}</section>`);
+}
+const ALARM_KIND = { "early": "early: the latency rose less than 1 s later", "short delay": "short delay: a frame 50 ms or more late, but no congestion", "router queue": "router queue: it grew, the frames were hardly late",
+  "other delay": "other delay: not from a router queue (jitter)", "nothing": "nothing to see", "not checked": "not checked: no router records" };
+const FALSE_ALARM = "#e34948";
+const perHour = (x) => (x.clear_s ? num(x.false_alarms / x.clear_s * 3600, 0) : "–");
+const range = (x) => (has(x.to_ms) ? `${x.from_ms}–${x.to_ms} ms` : `${x.from_ms} ms and more`);
+// Two bars per class: at the false alarms, and at random moments of the same clients
+function growthBars(rows) {
+  const top = Math.max(0.01, ...rows.flatMap((x) => [x.share, x.random_share]));
+  const bar = (v, cls) => `<div class="track"><div class="fill ${cls}" style="width:${100 * v / top}%"></div></div><span class="num">${pct(v)}</span>`;
+  return `<div class="bars" role="img" aria-label="growth of the router queue at false alarms and at random moments">${rows.map((x) =>
+    `<span>${range(x)}</span>${bar(x.share, "false-alarm")}<span class="none">at random</span>${bar(x.random_share, "trivial")}`).join("")}</div>`;
+}
+function falseAlarmPanel(d, split) {
+  if (!d.false_alarms) return node(`<section class="panel"><h3>False alarms</h3><p class="muted">Score the campaign again to see what was there at the false alarms.</p></section>`);
+  const rows = d.false_alarms.filter((x) => x.group === split);
+  const p = node(`<section class="panel" id="p-false"><h3>What was there at the false alarms</h3>
+    <p class="muted">From the client's packets in the 0.5 s before the alarm. "At random" is the same at random clear moments of the same clients: only what is more frequent at the alarms explains them. It changes no score. Shares are means over configurations.</p>${
+    table(`<th>${split === "all" ? "" : SPLITS[split]}</th><th class="l">What was there</th><th>False alarms</th><th>Share</th><th>At random</th><th>Per clear hour</th>`,
+      rows.filter((x) => x.false_alarms || x.random_share).map((x) => `<tr><td>${esc(splitName(x))}</td><td class="l">${esc(ALARM_KIND[x.kind] || x.kind)}</td><td>${x.false_alarms}</td><td>${pct(x.share)}</td><td>${pct(x.random_share)}</td><td>${num(x.per_clear_hour, 1)}</td></tr>`).join(""))}
+    <h3 class="next">How much the router queue grew before the alarm (all runs)</h3><p class="muted">Red: false alarms. Grey: random moments.</p>${growthBars(d.false_alarm_growth)}</section>`);
+  const ms = (x, k) => `<td>${num(x[`${k}_median`], 0)}<span class="iv">at random ${num(x[`random_${k}_median`], 0)}</span></td>`;
+  const share = (x, a, b) => `<td>${x.false_alarms ? pct(x[a] / x.false_alarms) : "–"}<span class="iv">at random ${x.false_alarms ? pct(x[b] / x.false_alarms) : "–"}</span></td>`;
+  p.append(jumpList("Per run", `<th>Run</th><th>False alarms</th><th>Per clear hour</th><th>Short delay</th><th>Queue grew, median ms</th><th>90 %</th><th>Longest frame delay, median ms</th><th>Buffer used, median</th><th>Less than 0.5 s after a keyframe</th>`,
+    [...d.false_alarm_runs].sort((a, b) => b.false_alarms / (b.clear_s || 1) - a.false_alarms / (a.clear_s || 1)),
+    (x) => `<td>${esc(x.run_id)}</td><td>${x.false_alarms}</td><td>${perHour(x)}</td>${share(x, "n_short delay", "random_short delay")}${ms(x, "queue_grew_ms")}<td>${num(x.queue_grew_ms_p90, 0)}</td>${ms(x, "frame_ms")}<td>${pct(x.buffer_used_median)}<span class="iv">at random ${pct(x.random_buffer_used_median)}</span></td>${share(x, "keyframe", "random_keyframe")}`,
+    (x) => ["run", d.campaign, x.run_id, {}], true));
   return p;
 }
 function drawCdf(d, split) {
@@ -477,14 +519,27 @@ function runBody(info) {
   return body;
 }
 
+const EDGES = (x) => Object.keys(x).filter((k) => /^grew_\d+$/.test(k)).map((k) => +k.slice(5)).sort((a, b) => a - b);
 function runTables(info, host) {
   const links = (e) => [...new Set(info.links.filter((x) => x.client_id === e.client_id && x.t_start < e.t_end && x.t_end > e.t_onset).map((x) => x.link))].join(", ");
-  host.append(jumpList("Congestions of this run", `<th>Client</th><th class="l">Start</th><th class="l">Link</th><th>Rise at s</th><th>Lasted s</th><th class="l">${esc(Object.keys(info.alarms)[0]?.toUpperCase() || "Detector")}</th>`, [...info.episodes].sort((a, b) => a.t_rise - b.t_rise),
-    (x) => `<td>${esc(x.client_id)}</td><td class="l">${esc(x.start)}</td><td class="l">${esc(links(x)) || "–"}</td><td>${num(x.t_rise, 2)}</td><td>${num(x.congested_s, 2)}</td><td class="l">${
+  host.append(jumpList("Congestions of this run", `<th>Client</th><th class="l">Start</th><th class="l">Harm</th><th class="l">Link</th><th>Rise at s</th><th>Lasted s</th><th class="l">${esc(Object.keys(info.alarms)[0]?.toUpperCase() || "Detector")}</th>`, [...info.episodes].sort((a, b) => a.t_rise - b.t_rise),
+    (x) => `<td>${esc(x.client_id)}</td><td class="l">${esc(x.start)}</td><td class="l">${esc(x.level_600 || "–")}</td><td class="l">${esc(links(x)) || "–"}</td><td>${num(x.t_rise, 2)}</td><td>${num(x.congested_s, 2)}</td><td class="l">${
       x.found ? `found after ${num(x.delay_s, 3)} s` : x.late ? "alarm later than 1 s" : "no alarm"}</td>`,
     (x) => ["run", info.campaign, info.run, { ...around(x.t_rise, x.t_end), client: x.client_id, method: shown?.method }]));
+  if (info.false_alarms.length) {
+    const x = info.false_alarm_run, total = (k) => EDGES(x).reduce((n, a) => n + x[`${k}${a}`], 0) || 1;
+    host.append(jumpList("False alarms of this run", `<th>Client</th><th class="l">Controller</th><th>At s</th><th class="l">What was there</th><th>Queue grew ms</th><th>Highest queue ms</th><th>Delay grew ms</th><th>Longest frame delay ms</th><th>Buffer used</th><th>s after a keyframe</th>`,
+      [...info.false_alarms].sort((a, b) => a.t_on - b.t_on),
+      (a) => `<td>${esc(a.client_id)}</td><td class="l">${esc(a.cc)}</td><td>${num(a.t_on, 2)}</td><td class="l">${esc(a.kind)}</td>${["queue_grew_ms", "queue_ms", "delay_grew_ms", "frame_ms"].map((k) => `<td>${num(a[k], 0)}</td>`).join("")}<td>${pct(a.buffer_used)}</td><td>${num(a.since_keyframe_s, 2)}</td>`,
+      (a) => ["run", info.campaign, info.run, { ...around(a.t_on, a.t_on), client: a.client_id, method: shown?.method }]));
+    host.append(node(`<details><summary>What was there at the false alarms</summary>${table(`<th class="l">What was there</th><th>False alarms</th><th>Share</th><th>At random</th>`,
+      Object.keys(ALARM_KIND).filter((k) => x[`n_${k}`] || x[`random_${k}`]).map((k) => `<tr><td class="l">${esc(ALARM_KIND[k])}</td><td>${x[`n_${k}`]}</td><td>${pct(x[`n_${k}`] / x.false_alarms)}</td><td>${pct(x[`random_${k}`] / x.false_alarms)}</td></tr>`).join(""))}
+      <p class="muted">How much the router queue grew in the 0.5 s before the alarm</p>${growthBars(EDGES(x).map((a, i, all) => ({ from_ms: a, to_ms: all[i + 1] ?? "", share: x[`grew_${a}`] / total("grew_"), random_share: x[`random_grew_${a}`] / total("random_grew_") })))}</details>`));
+  }
   const det = info.detector.find((x) => x.start === "network"), chips = [];
   if (det) chips.push(["Network congestions found", `${det.found} of ${det.congestions}`], ["False alarms per clear hour", det.clear_s ? num(det.false_alarms / det.clear_s * 3600, 0) : "–"]);
+  const harmful = info.episodes.filter((x) => x.start === "network" && x.level_600 === "harmful" && !x.after_up);
+  if (harmful.length) chips.push(["Harmful ones found", `${harmful.filter((x) => x.found).length} of ${harmful.length}`]);
   for (const x of info.grouping) if (!x.method.startsWith("(") && has(x.exact)) chips.push([`${methodName(x.method)} exactly right${x.links === "several" ? " (several links)" : ""}`, pct(x.exact)]);
   for (const [m, why] of Object.entries(info.method_faults)) if (why) chips.push([`${methodName(m)} has no answer`, why]);
   host.prepend(node(`<div id="summary">${chips.map(([k, v]) => `<div class="chip"><span class="k">${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>`));
@@ -598,7 +653,8 @@ function setFocus(c) { shown.focus = shown.focus === c ? null : c; if (shown.foc
 const at = (spans, client, t, key = "client_id") => spans?.find((x) => x[key] === client && x.t_start <= t && t < x.t_end);
 function renderTimeline() {
   const s = shown, { info, window: w } = s, host = el("timeline"), names = info.clients_list.filter((c) => !s.off.has(c));
-  const alarms = Object.values(info.alarms || {})[0] || [], method = s.groups[s.method];
+  const alarms = Object.values(info.alarms || {})[0] || [], wrong = new Map((info.false_alarms || []).map((x) => [`${x.client_id}/${x.t_on.toFixed(6)}`, x]));
+  const wrongOf = (x) => wrong.get(`${x.client}/${x.t_on.toFixed(6)}`), method = s.groups[s.method];
   const rowH = method ? 38 : 24, top = 22, W = Math.max(320, host.clientWidth), H = top + names.length * rowH + 22, x0 = MARGIN.left, x1 = W - MARGIN.right;
   const sx = (t) => x0 + (t - w.min) / (w.max - w.min) * (x1 - x0);
   const svg = document.createElementNS(SVG, "svg");
@@ -620,7 +676,7 @@ function renderTimeline() {
     svgAdd(svg, "line", { x1: x0, x2: x1, y1: y + 6, y2: y + 6 }, "gridline");
     for (const x of info.labels || []) if (x.client_id === c && x.label === "ambiguous" && !s.offKinds.has("ambiguous")) bar(x.t_start, x.t_end, y + 1, 10, { fill: AMBIGUOUS });
     for (const x of info.parts || []) if (x.client_id === c && !s.offKinds.has(x.cause)) bar(x.t_start, x.t_end, y + 1, 10, { fill: CAUSE[x.cause] || CAUSE.other });
-    for (const x of alarms) if (x.client === c && !s.offKinds.has("alarm starts")) bar(x.t_on, x.t_on, y + 12, 6, { fill: "#0b0b0b" });
+    for (const x of alarms) if (x.client === c && !s.offKinds.has(wrongOf(x) ? "false alarm" : "alarm starts")) bar(x.t_on, x.t_on, y + 12, 6, { fill: wrongOf(x) ? FALSE_ALARM : "#0b0b0b" });
     if (method) {
       for (const x of info.true_groups) if (x.clients.split(";").includes(c)) bar(x.t_start, x.t_end, y + 20, 6, groupFill(x.clients));
       for (const x of method) if (x.client === c) bar(x.t_start, x.t_end, y + 27, 6, groupFill(x.group));
@@ -639,7 +695,8 @@ function renderTimeline() {
       rows[0][0] = c;
       if (info.evaluated) rows.push(["state", part ? `congested: ${part.cause}` : at(info.labels, c, t)?.label || "not labelled"]);
       if (part && at(info.links, c, t)) rows.push(["link", at(info.links, c, t).link]);
-      if (alarm) rows.push(["alarm at", `${alarm.t_on.toFixed(2)} s`]);
+      if (alarm) rows.push([wrongOf(alarm) ? "false alarm at" : "alarm at", `${alarm.t_on.toFixed(2)} s`]);
+      if (alarm && wrongOf(alarm)) rows.push(["there was", wrongOf(alarm).kind], ["queue grew", `${num(wrongOf(alarm).queue_grew_ms, 0)} ms`]);
       if (method) {
         rows.push(["true group", info.true_groups.find((x) => x.t_start <= t && t < x.t_end && x.clients.split(";").includes(c))?.clients.replaceAll(";", " ") || "–"]);
         rows.push([methodName(s.method), at(method, c, t, "client")?.group.replaceAll(";", " ") || "no answer"]);
@@ -657,7 +714,7 @@ function renderTimeline() {
   };
   if (!info.evaluated) { box.replaceChildren(); return; }
   const causes = [...new Set((info.parts || []).map((x) => x.cause))];
-  box.replaceChildren(...(causes.length ? [node(`<span>congested, cause:</span>`)] : []), ...causes.map((x) => item(CAUSE[x] || CAUSE.other, x)), item(AMBIGUOUS, "ambiguous"), item("#0b0b0b", "alarm starts"));
+  box.replaceChildren(...(causes.length ? [node(`<span>congested, cause:</span>`)] : []), ...causes.map((x) => item(CAUSE[x] || CAUSE.other, x)), item(AMBIGUOUS, "ambiguous"), item("#0b0b0b", "alarm starts"), ...(info.false_alarms?.length ? [item(FALSE_ALARM, "false alarm")] : []));
   if (method) box.append(node(`<span>lower two lines: true group, then ${esc(methodName(s.method))}; the same colour at the same time is the same group <span class="swatch" style="background:${ALONE_FILL}"></span> alone</span>`));
 }
 // A group is coloured by its first client, so it keeps its colour while others join

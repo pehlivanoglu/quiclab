@@ -38,7 +38,7 @@ AFTER_S = 0.5            # an alarm this soon after the end still belongs to the
 SHIFTS, SHIFT_MIN_S = 30, 5.0
 CAUSES = ("network", "recovering", "slow sender", "other", "not checked")
 EPISODE = ("run_id", "client_id", "start", "t_rise", "t_onset", "t_end", "episodes", "found", "late", "first_alarm", "delay_s",
-           "delay_after_label_s", "chance", "covered_s", "after_up")
+           "delay_after_label_s", "chance", "covered_s", "after_up", "normal_ms", "max_increase_ms", *(f"{x}_{d}" for d in G.PLAYER_MS for x in ("level", "t_miss")))
 RUN = ("run_id", "config", "cc", "queue", "start", "congestions", "found", "late", "chance", "covered_s", "congested_s",
        "false_alarms", "clear_s", "ctrl_false_alarms", "ctrl_clear_s", "congestions_all", "found_all")
 SUMMARY = ("group", "value", "start", "configs", "congestions", "found", "chance", "late", "delay_median_s", "delay_p90_s",
@@ -46,12 +46,15 @@ SUMMARY = ("group", "value", "start", "configs", "congestions", "found", "chance
 
 
 def join(episodes: list[dict]) -> list[dict]:
-    """Episodes of a client (t_rise, t_onset, t_end, start), the close ones joined; `spans` keeps the labelled times"""
+    """Episodes of a client (the fields of the label and `start`), the close ones joined; `spans` keeps the labelled times"""
     out: list[dict] = []
     for e in sorted(episodes, key=lambda e: e["t_onset"]):
         if out and e["t_onset"] - out[-1]["t_end"] < K.JOIN_S:
             out[-1]["t_end"] = e["t_end"]
             out[-1]["spans"].append((e["t_onset"], e["t_end"]))
+            out[-1]["max_increase_ms"] = float(np.fmax(out[-1]["max_increase_ms"], e["max_increase_ms"]))     # nan: no frame arrived
+            for k in (f"t_miss_{d}" for d in G.PLAYER_MS):
+                out[-1][k] = e[k] if out[-1][k] == "" else out[-1][k]
         else:
             out.append({**e, "spans": [(e["t_onset"], e["t_end"])]})
     return out
@@ -83,12 +86,16 @@ def score_client(episodes: list[dict], timeline: list[tuple[float, float, str]],
                      "first_alarm": "" if t is None else t, "delay_s": "" if t is None else t - c["t_rise"],
                      "delay_after_label_s": "" if t is None else t - c["t_onset"],
                      "chance": float(np.mean([first_alarm(x, c, FOUND_S) is not None for x in shifted])) if shifted else 0.0,
-                     "covered_s": overlap(alarms, c["spans"]), "congested_s": sum(b - a for a, b in c["spans"])})
+                     "covered_s": overlap(alarms, c["spans"]), "congested_s": sum(b - a for a, b in c["spans"]),
+                     "normal_ms": c["normal_ms"], "max_increase_ms": c["max_increase_ms"],
+                     **{f"t_miss_{d}": c[f"t_miss_{d}"] for d in G.PLAYER_MS},
+                     **{f"level_{d}": G.level(c["normal_ms"], c["max_increase_ms"], c[f"t_miss_{d}"], d) for d in G.PLAYER_MS}})
     # clear time without the surroundings of the congestions
     free = [(a, b) for a, b, word in timeline if word == "clear"]
     for r in rows:
         free = [x for a, b in free for x in ((a, min(b, r["t_rise"])), (max(a, r["t_end"] + AFTER_S), b)) if x[1] > x[0]]
-    return {"congestions": rows, "false": int(sum(((on >= a) & (on < b)).sum() for a, b in free)), "clear_s": sum(b - a for a, b in free)}
+    false_at = [(x, y) for x, y in alarms if any(a <= x < b for a, b in free)]
+    return {"congestions": rows, "false": len(false_at), "clear_s": sum(b - a for a, b in free), "false_at": false_at, "free": free}
 
 
 def queue_type(topo, scen) -> str:
@@ -102,8 +109,8 @@ def queue_type(topo, scen) -> str:
     return kinds.pop() if len(kinds) == 1 else "mix" if kinds else "none"
 
 
-def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict]]:
-    """(congestions, one row per cause) of a run"""
+def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict], list[dict]]:
+    """(congestions, one row per cause, per client what evaluation/scoring/false_alarms.py explains) of a run"""
     run = Path(run)
     topo = load_topology(run / "topology.yaml")
     scen = load_scenario(run / "scenario.yaml", topo)
@@ -115,13 +122,14 @@ def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict]]:
         raise ValueError(f"{run}: alarms of unknown clients {sorted(unknown)}")
     labels, clients, timeline = G.compute(run)
     causes = {(r["client_id"], r["t_onset"]): r["start"] for r in K.compute(run)[0]}
-    episodes, false, clear = [], {True: 0, False: 0}, {True: 0.0, False: 0.0}
+    episodes, checked, false, clear = [], [], {True: 0, False: 0}, {True: 0.0, False: 0.0}
     for c in clients:
         sid = c["client_id"]
         spans = [(t["t_start"], t["t_end"], t["label"]) for t in timeline if t["client_id"] == sid]
         if not spans:
             continue                                     # normal latency unknown
         r = score_client([e | {"start": causes[sid, e["t_onset"]]} for e in labels if e["client_id"] == sid], spans, alarms.get(sid, []))
+        checked.append({"client_id": sid, "congestions": r["congestions"], "false_at": r["false_at"], "free": r["free"]})
         ctrl = sid.endswith("ctrl")
         false[ctrl] += r["false"]
         clear[ctrl] += r["clear_s"]
@@ -141,7 +149,7 @@ def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict]]:
         rows.append(base | {"start": start, "congestions": len(mine),
                             **{k: sum(e[k] for e in mine) for k in ("found", "late", "chance", "covered_s", "congested_s")},
                             "congestions_all": len(every), "found_all": sum(e["found"] for e in every)})
-    return episodes, rows
+    return episodes, rows, checked
 
 
 def summarize(runs: list[dict], episodes: list[dict]) -> list[dict]:
@@ -189,7 +197,7 @@ def main() -> None:
     a = ap.parse_args()
     episodes, runs = [], []
     for run in a.runs:
-        e, r = score_run(run, a.detector)
+        e, r, _ = score_run(run, a.detector)
         episodes += e
         runs += r
     summary = summarize(runs, episodes)

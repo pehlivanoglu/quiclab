@@ -29,7 +29,9 @@ import numpy as np
 
 from evaluation import abr
 from evaluation.scoring import detector as D
+from evaluation.scoring import false_alarms as F
 from evaluation.scoring import grouping as S
+from evaluation.scoring import harm as H
 from evaluation.truth import cause as K
 from evaluation.truth import common as C
 from evaluation.truth import congestion as G
@@ -155,9 +157,10 @@ def evaluate_run(run: Path) -> dict:
     C.write_csv(run / "detector" / f"{DETECTOR}.csv", [{"run_id": run.name, "client_id": s, "t_on": on, "t_off": off}
                                                        for s in reader.subs for on, off in gcc.alarms(reader, s)], ("run_id", "client_id", "t_on", "t_off"))
     method_faults = answers(run)
-    episodes, detector = D.score_run(run, DETECTOR)
+    episodes, detector, checked = D.score_run(run, DETECTOR)
+    alarms, alarm_run = F.explain(run, checked)
     moments, true_groups, grouping = S.score_run(run, [m for m in METHODS if not method_faults[m]])
-    return {"health": health, "about": about, "methods": method_faults, "detector": detector, "episodes": episodes,
+    return {"health": health, "about": about, "methods": method_faults, "detector": detector, "episodes": episodes, "false_alarms": alarms, "false_alarm_run": alarm_run,
             "grouping": grouping, "groups": true_groups, "moments": S._tidy(moments, S.MOMENT),
             "congestion": congestion_rows(run, base, detector, episodes), "events": event_rows(run, events, episodes)}
 
@@ -312,14 +315,19 @@ def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
     d_sum = with_intervals(D.summarize(detector, episodes), [D.summarize(*x) for x in by_config(detector, episodes)], d_key,
                            ("found", "chance", "late", "covered")) if detector else []
     false_alarm_intervals(d_sum, detector)
+    h_rows = H.per_run(detector, episodes)
+    h_sum = with_intervals(H.summarize(h_rows, episodes), [H.summarize(*x) for x in by_config(h_rows, episodes)], H.KEY, ("share", "found", "chance", "in_time"))
     g_sum = with_intervals(S.summarize(grouping, groups), [S.summarize(*x) for x in by_config(grouping, groups)], g_key,
                            (*S.MEASURES, "found", "right_share")) if grouping else []
     sizes = S.by_size(grouping, groups) if grouping else []
     c_sum = summarize_congestion(congestion, episodes)
+    alarm_runs = [r["false_alarm_run"] for r in good]
+    f_sum = F.summarize(alarm_runs)
     health = [r["health"] for r in results]
     data = {"campaign": campaign.name, "made": time.strftime("%Y-%m-%d %H:%M"), "evaluation_code": code, "commit": code_version()["commit"],
             "detector_name": DETECTOR, "methods": list(METHODS), "min_configs": MIN_CONFIGS, "cautions": cautions(good, health, grouping),
-            "runs": [r["about"] | {"status": r["health"]["status"]} for r in results], "health": health, "congestion": c_sum, "detector": d_sum,
+            "runs": [r["about"] | {"status": r["health"]["status"]} for r in results], "health": health, "congestion": c_sum, "detector": d_sum, "harm": h_sum,
+            "false_alarms": f_sum, "false_alarm_runs": alarm_runs, "false_alarm_growth": F.distribution(alarm_runs),
             "grouping": g_sum, "grouping_sizes": sizes, "events": events, "episodes": episodes, "groups": groups, "detector_runs": detector, "grouping_runs": grouping}
     out.mkdir(exist_ok=True)
     (out / "results.json").write_text(json.dumps(plain(data)))
@@ -329,7 +337,8 @@ def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
                                                                    for n, end in enumerate(("low", "high"))} for r in rows]
     for name, rows, fields in (("health", [h | {"warnings": " | ".join(h["warnings"])} for h in health], HEALTH), ("events", events, EVENTS),
                                ("congestion", c_sum, None), ("congestion-runs", congestion, CONGESTION), ("detector", flat(d_sum), None),
-                               ("detector-runs", detector, D.RUN), ("detector-congestions", episodes, D.EPISODE), ("grouping", flat(g_sum), None),
+                               ("detector-runs", detector, D.RUN), ("harm", flat(h_sum), None), ("harm-runs", h_rows, H.RUN), ("detector-congestions", episodes, D.EPISODE), ("false-alarms", (x for r in good for x in r["false_alarms"]), F.ALARM),
+                               ("false-alarms-runs", alarm_runs, F.RUN), ("false-alarms-summary", f_sum, F.SUMMARY), ("grouping", flat(g_sum), None),
                                ("grouping-sizes", sizes, S.SIZE), ("grouping-runs", grouping, S.RUN), ("grouping-groups", groups, S.GROUP)):
         if fields or rows:
             fields = fields or tuple(rows[0])

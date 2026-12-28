@@ -219,6 +219,7 @@ def run_info(root: Path, campaign: str, name: str) -> dict:
             "alarms": {f.stem: [{"client": r["client_id"], "t_on": float(r["t_on"]), "t_off": float(r["t_off"])} for r in rows(f)]
                        for f in sorted((run / "detector").glob("*.csv"))},
             "clients_table": rows(truth / "congestion-clients.csv"), "episodes": stored["episodes"], "detector": stored["detector"],
+            "false_alarms": stored.get("false_alarms", []), "false_alarm_run": stored.get("false_alarm_run"),
             "grouping": stored["grouping"], "groups": stored["groups"], "plan_check": stored["events"], "method_faults": stored["methods"],
             "methods": [m for m, why in stored["methods"].items() if not why]}
     return out

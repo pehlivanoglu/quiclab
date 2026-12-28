@@ -7,6 +7,10 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
 ## 1. Rewrite (user writes these from scratch)
 
 - [ ] Congestion ground truth ([spec](design/ground-truth.md), `evaluation/truth/congestion.py`): values approved 2026-12-25. Open: is a slowdown of the CCA itself congestion (`repo-clean-fix.md`)
+- [ ] **Levels of harm (approved by the user, 2026-12-27):** the label stays, every congestion gets mild / serious / harmful ([ground truth](design/ground-truth.md), 4.10), the detector is scored by level with its warning time ([detector scoring](design/detector-scoring.md)). No new recordings needed
+  - [x] Code and tests: levels, scorer, tables, viewer; also for 300 and 400 ms (2026-12-27)
+  - [ ] Second measure: the client's own player model, which stops and waits instead of skipping (`Playback.h`)
+  - [ ] Small check with a real player: a few runs, missed frames computed against missed frames played
 - [ ] GT-Q validation table (section 6 of the spec), only after the labels are frozen
 - [ ] Bitrate adaptation ([abr](design/abr.md)), written 2026-12-26:
   - decided: a SKIP drops one frame, not the rest of the GOP
@@ -26,6 +30,10 @@ The old campaigns before K8, our own detectors and grouping, and the GT1 / GT2 /
   - [x] SIM4 and SIM5, congestions with the cause `other`: the simulator dropped packets on links without a rate (queue of 1000 packets, 1000 clients at the same moment). Fixed 2026-12-27; **record SIM4 and SIM5 again**, their first runs are not usable
   - [x] Congestions after an event started as `network` although the sender was slow: only a drop or a long queue counts at the start now ([ground truth](design/ground-truth.md), section 6; user, 2026-12-27). Evaluate all runs again
   - N1 again (0 congestions) and S10 (sound) on 2026-12-27; N2 had 76, so the paced TCP flows of N1 and N2 now start evenly spread; record both once more
+  - done (2026-12-27): N1 has 0 congestions and N2 31, of them 30 at the client with 0.5 % loss: both are usable controls. SIM4 and SIM5 are sound, no packet lost in calm time, no cause `other`. Repetition 1 is complete: 26 emulation and 6 simulation runs
+  - [ ] Next: repetitions 2-5 of everything in the same campaign folders, later 6-10 of Q, K and C
+  - [ ] SIM5 has 401 GCC false alarms per clear hour, the other simulations 21-252: look at `false-alarms-runs.csv` after the new evaluation
+  - [ ] In the simulation (BBR) every third congestion or more is a `slow sender`; in SIM5 61 % of those start within 3 s after a quality UP
   - pilot: values of section 3 there, and whether clients have their quality back within the 25 s gaps
 - [ ] **Study what the bitrate adaptation does to the results, in the audit night and in the real runs (user, 2026-12-26): what does it change, how much, and how?**
   - The question: an UP that fails makes a congestion that nobody planned (`after_up`). How many are there per scenario, controller and queue, and how long do they last? Do they start in the network or in the sender?
@@ -84,6 +92,7 @@ The rule stays as it is (`design/ground-truth.md`, section 6). It is a good esti
 ## 3. Detector and baselines
 
 - [ ] GCC-based detector (`evaluation/detector/gcc.py`): uses every packet since 2026-12-25. Compare the false alarms with the pilot on the next runs. The old rules that hold an alarm are on `grouping-v2` (`analysis/scripts/persistence`).
+- [ ] **Open, user decides: a second detector beside the unchanged GCC.** A GCC alarm counts only when, within 1 s, the packets' delay stayed 30 ms or more above the lowest of the last 10 s for 100 ms. First trial on the 26 runs of 2026-12-27: found 86 % instead of 88 %, false alarms 52 instead of 190 per clear hour, same delay. Fix the rule first, then test it on new runs: these runs were used to look for it. Higher limits copy the label (50 ms). Compare with the same rule without GCC: 50 ms alone finds 86 % with 14 false alarms
 - [ ] Controlled pairs, same path: Copa with and without jitter; synchronised and shifted keyframes
 - [ ] **Check in the pilot (user, 2026-12-26): Copa gets almost no frames through in congestion.** In the Copa test, before the bitrate adaptation, 11-15 % of the congested clients' frames arrived during the 10 s event, in both settings; 41-51 % never left the sender and 38-47 % were sent, lost a packet and were not sent again (the limit for that was 500 ms, now 600 ms). Look again with the adaptation: it lowers the load, but that may not be enough. Found on 2026-12-26 (test B7, `design/abr.md`, section 6): without any other traffic, too, Copa sends 3.3 times what a slow link carries and loses most frames. Whether it also loses its share to UDP and TCP is not examined
 - [ ] Copa: the user wants both settings tested (2026-12-26), mvfst's default and `copaUseRttStanding`. Suite `copa`: 4 runs of 80 s, with and without jitter, everything else the same. The user starts it; then choose one for the campaign (server option `copa_rtt_standing`)

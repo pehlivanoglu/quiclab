@@ -75,6 +75,21 @@ def test_missing_frames_and_the_deadline():
     assert episodes(video(changes=[(10, 11, 0.599)]))[0]["miss"] == 0
 
 
+@pytest.mark.parametrize("latency, player, level, miss", [
+    (0.324, 600, "mild", ""), (0.326, 600, "serious", ""), (0.599, 600, "serious", ""), (0.601, 600, "harmful", 10.6), (INF, 600, "harmful", 10.6),
+    (0.180, 300, "serious", ""), (0.170, 300, "mild", ""), (0.324, 300, "harmful", 10.3), (0.350, 400, "serious", ""), (0.401, 400, "harmful", 10.4)])
+def test_levels_of_harm(latency, player, level, miss):
+    """Normal is 50 ms, so the player's buffer is 550 ms with 600 ms, 250 ms with 300 ms"""
+    e, = episodes(video(changes=[(10, 11, latency)]))
+    assert G.level(e["normal_ms"], e["max_increase_ms"], e[f"t_miss_{player}"], player) == level
+    assert e[f"t_miss_{player}"] == (miss if miss == "" else pytest.approx(miss))
+
+
+def test_the_first_missed_frame_counts():
+    e, = episodes(video(changes=[(10, 11, 0.400), (11, 12, 0.700), (12, 13, INF)]))
+    assert e["t_miss_600"] == pytest.approx(11.6) and e["t_miss_300"] == pytest.approx(10.3)
+
+
 def test_an_episode_still_open_at_the_end():
     e, = episodes(video(changes=[(25, 30, 0.180)]))
     assert e["open_at_end"] == 1 and e["t_end"] == 30

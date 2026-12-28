@@ -144,7 +144,7 @@ def parts_of(kinds: list[str], known: np.ndarray, t_onset: float, t_end: float, 
             for (a, word), b in zip(runs, ends)]
 
 
-def _routers(run: Path, topo, scen, zero_mono_ns: int, flows: dict[str, list[tuple[str, str]]]):
+def router_waits(run: Path, topo, scen, zero_mono_ns: int, flows: dict[str, list[tuple[str, str]]]):
     """({client: {hop: (wait ms, dropped) per packet of its sender log}}, {client: why it cannot be checked},
     {hop: when it was congested, run time in ms})"""
     with (run / rt.TRACE_DIR / "interfaces.csv").open() as f:
@@ -202,7 +202,7 @@ def with_links(run: Path, p: G.Params = G.Params()) -> tuple[list[dict], list[di
     health = rt.read_health(run)
     bad = "" if health.get("gt_q_invalid") == "0" else "invalid router records"
     if not bad:
-        routers, unusable, busy = _routers(run, topo, scen, zero_mono, flows)
+        routers, unusable, busy = router_waits(run, topo, scen, zero_mono, flows)
     rows, parts, links = [], [], {}
     for s, session in G.load(run, p).items():
         normal = G.normal_of(session, p)

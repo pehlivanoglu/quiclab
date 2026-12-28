@@ -79,6 +79,20 @@ If a server pause falls inside an episode, the episode is kept, marked `server_p
 
 **4.9 Miss.** If any frame in the episode has `latency > 600 ms` or never arrived, set `miss = 1`. This shows how severe the episode is. It does not change the label.
 
+**4.10 Harm to the viewer** (approved by the user, 27 December 2026). The label stays as it is: it starts early, so that a detector can warn before the viewer notices. Every congestion also gets a level that says what it did to playback.
+
+The player shows every frame `DEADLINE` (600 ms) after it was produced and skips a frame that is not there. So nothing has to be played, the recorded times are enough:
+
+`buffer = 600 ms - latency`, and in calm time `normal buffer = 600 ms - normal`
+
+| Level | When |
+|---|---|
+| **mild** | less than half of the normal buffer was used up |
+| **serious** | half or more, but no frame missed its time |
+| **harmful** | at least one frame had `latency > 600 ms` or never arrived (`miss = 1`) |
+
+Mild does not mean unimportant: a lower bitrate may have prevented the harm. The levels depend on the 600 ms, so 300 and 400 ms are reported too. Those are approximate, because the server cancels frames only after 500 ms.
+
 ### Example
 
 Normal is 50 ms at 30 fps. Every frame sent from 10.000 s onwards takes 180 ms to arrive. From the frame sent at 12.000 s onwards, latency falls to 70 ms.
@@ -93,8 +107,11 @@ Normal is 50 ms at 30 fps. Every frame sent from 10.000 s onwards takes 180 ms t
 One row per episode:
 
 ```
-run_id, client_id, t_rise, t_onset, t_end, normal_ms, max_increase_ms, late_frames, missing_frames, miss, server_pause, open_at_end
+run_id, client_id, t_rise, t_onset, t_end, normal_ms, max_increase_ms, late_frames, missing_frames, miss, server_pause, open_at_end,
+t_miss_600, t_miss_400, t_miss_300
 ```
+
+`t_miss_600` is the moment the first missed frame should have been shown (4.10), empty when none was missed; the other two are for a player with 400 and 300 ms.
 
 For each client, also record its normal latency and the total time spent congested, ambiguous and not congested.
 

@@ -47,8 +47,9 @@ def camp(tmp_path, monkeypatch):
         if bad:
             return {"health": health, "about": base}
         det = base | dict.fromkeys(E.D.RUN[5:], 0) | {"start": "network", "congestions": 2, "found": 1, "congestions_all": 2, "found_all": 1, "congested_s": 4.0, "clear_s": 100.0, "watched_s": 104.0}
-        ep = dict.fromkeys(E.D.EPISODE, 0) | {"run_id": run.name, "client_id": "a1", "start": "network", "found": 1, "delay_s": 0.2, "congested_s": 2.0}
-        return {"health": health, "about": base, "methods": {"hayes": "ValueError: x"}, "detector": [det], "episodes": [ep, ep], "grouping": [], "groups": [],
+        ep = dict.fromkeys(E.D.EPISODE, 0) | {"run_id": run.name, "client_id": "a1", "start": "network", "found": 1, "delay_s": 0.2, "congested_s": 2.0} | {f"level_{d}": "mild" for d in (600, 400, 300)}
+        return {"health": health, "about": base, "methods": {"hayes": "ValueError: x"}, "detector": [det], "episodes": [ep, ep], "false_alarms": [],
+                "false_alarm_run": dict.fromkeys(E.F.RUN, 0) | base, "grouping": [], "groups": [],
                 "congestion": [{k: det.get(k, 1) for k in E.CONGESTION}], "events": []}
     monkeypatch.setattr(E, "evaluate_run", pretend)
     monkeypatch.setattr(E, "run_finished", lambda d: True)
@@ -62,6 +63,7 @@ def test_faulty_run_is_listed_and_left_out(camp):
     assert [(h["run_id"], h["status"]) for h in d["health"]] == [("a-r1", "sound"), ("a-r2", "sound"), ("bad-r1", "faulty")]
     assert {r["run_id"] for r in d["detector_runs"]} == {"a-r1", "a-r2"}
     assert [(r["congestions"], r["found"], r["configs"]) for r in d["detector"] if r["group"] == "all"] == [(4, 0.5, 1)]
+    assert [(r["level"], r["congestions"]) for r in d["harm"] if r["group"] == "all" and r["player_ms"] == 600] == [("mild", 4), ("serious", 0), ("harmful", 0)]
     text = " ".join(d["cautions"])
     assert "Only 1 different configurations" in text and "1 of 3 runs" in text and "hayes (a-r1)" in text
     assert json.loads((folder / "evaluation" / "results.json").read_text())["detector"][0]["found"] == 0.5
