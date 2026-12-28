@@ -212,12 +212,14 @@ def run_info(root: Path, campaign: str, name: str) -> dict:
 
     def spans(name, *keys):
         return [{k: float(r[k]) if k.startswith("t_") else r[k] for k in keys} for r in rows(truth / name)]
-    out |= {"labels": spans("congestion-timeline.csv", "client_id", "t_start", "t_end", "label"),
+    alarm_files, others = sorted((run / "detector").glob("*.csv")), stored.get("other_detectors", {})
+    out |= {"detector_name": next((f.stem for f in alarm_files if f.stem not in others), ""), "other_detectors": others,
+            "labels": spans("congestion-timeline.csv", "client_id", "t_start", "t_end", "label"),
             "parts": spans("congestion-cause-parts.csv", "client_id", "t_start", "t_end", "cause"),
             "links": spans("congestion-links.csv", "client_id", "t_start", "t_end", "link"),
             "true_groups": spans("congestion-groups.csv", "t_start", "t_end", "link", "clients"),
             "alarms": {f.stem: [{"client": r["client_id"], "t_on": float(r["t_on"]), "t_off": float(r["t_off"])} for r in rows(f)]
-                       for f in sorted((run / "detector").glob("*.csv"))},
+                       for f in alarm_files},
             "clients_table": rows(truth / "congestion-clients.csv"), "episodes": stored["episodes"], "detector": stored["detector"],
             "false_alarms": stored.get("false_alarms", []), "false_alarm_run": stored.get("false_alarm_run"),
             "grouping": stored["grouping"], "groups": stored["groups"], "plan_check": stored["events"], "method_faults": stored["methods"],

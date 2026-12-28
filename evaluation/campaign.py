@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib
 import io
 import json
 import re
@@ -44,7 +45,8 @@ from quiclab.runtime import code_version, run_finished
 ROOT = Path(__file__).resolve().parents[1]
 CODE = ("evaluation/campaign.py", "evaluation/abr.py", "evaluation/truth", "evaluation/scoring", "evaluation/detector", "evaluation/baselines/sbd",
         "evaluation/baselines/flowmate", "evaluation/baselines/run_reader.py")
-DETECTOR = "gcc"
+DETECTORS = ("gcc", "gcc_30ms")                                  # files of evaluation/detector; the first one is the main detector
+BY_DETECTOR = ("detector", "episodes", "false_alarms", "false_alarm_run")          # of a run, for every detector
 METHODS = ("dcw-oracle", "rmcat_sbd-oracle", "dc_sbd-oracle", "rfc8382", "hayes", "flowmate")
 MIN_CONFIGS = 8          # below that an interval from the configurations themselves would say too little
 DRAWS = 2000
@@ -152,15 +154,18 @@ def evaluate_run(run: Path) -> dict:
     C.write_csv(run / "truth" / "congestion-links.csv", links, T.LINK_FIELDS)
     C.write_csv(run / "truth" / "congestion-groups.csv", groups, T.GROUP_FIELDS)
     from evaluation.baselines.run_reader import Run
-    from evaluation.detector import gcc
     reader = Run(run)
-    C.write_csv(run / "detector" / f"{DETECTOR}.csv", [{"run_id": run.name, "client_id": s, "t_on": on, "t_off": off}
-                                                       for s in reader.subs for on, off in gcc.alarms(reader, s)], ("run_id", "client_id", "t_on", "t_off"))
+    scores = {}
+    for name in DETECTORS:
+        found = importlib.import_module(f"evaluation.detector.{name}").alarms
+        C.write_csv(run / "detector" / f"{name}.csv", [{"run_id": run.name, "client_id": s, "t_on": on, "t_off": off}
+                                                       for s in reader.subs for on, off in found(reader, s)], ("run_id", "client_id", "t_on", "t_off"))
+        episodes, rows, checked = D.score_run(run, name, causes)
+        scores[name] = dict(zip(BY_DETECTOR, (rows, episodes, *F.explain(run, checked))))
     method_faults = answers(run)
-    episodes, detector, checked = D.score_run(run, DETECTOR)
-    alarms, alarm_run = F.explain(run, checked)
+    episodes, detector = scores[DETECTORS[0]]["episodes"], scores[DETECTORS[0]]["detector"]           # the congestions are the same for all
     moments, true_groups, grouping = S.score_run(run, [m for m in METHODS if not method_faults[m]])
-    return {"health": health, "about": about, "methods": method_faults, "detector": detector, "episodes": episodes, "false_alarms": alarms, "false_alarm_run": alarm_run,
+    return {"health": health, "about": about, "methods": method_faults, **scores[DETECTORS[0]], "other_detectors": {n: scores[n] for n in DETECTORS[1:]},
             "grouping": grouping, "groups": true_groups, "moments": S._tidy(moments, S.MOMENT),
             "congestion": congestion_rows(run, base, detector, episodes), "events": event_rows(run, events, episodes)}
 
@@ -275,6 +280,19 @@ def cautions(runs: list[dict], health: list[dict], grouping: list[dict]) -> list
     return out
 
 
+def summarize_detector(runs: list[dict]) -> dict:
+    """The tables of one detector. runs: BY_DETECTOR of every sound run"""
+    detector, episodes = ([x for r in runs for x in r[k]] for k in ("detector", "episodes"))
+    d_sum = with_intervals(D.summarize(detector, episodes), [D.summarize(*x) for x in by_config(detector, episodes)], ("group", "value", "start"),
+                           ("found", "chance", "late", "covered")) if detector else []
+    false_alarm_intervals(d_sum, detector)
+    h_rows = H.per_run(detector, episodes)
+    h_sum = with_intervals(H.summarize(h_rows, episodes), [H.summarize(*x) for x in by_config(h_rows, episodes)], H.KEY, ("share", "found", "chance", "in_time"))
+    alarm_runs = [r["false_alarm_run"] for r in runs]
+    return {"detector": d_sum, "harm": h_sum, "harm_runs": h_rows, "false_alarms": F.summarize(alarm_runs), "false_alarm_runs": alarm_runs,
+            "false_alarm_growth": F.distribution(alarm_runs), "episodes": episodes, "detector_runs": detector}
+
+
 def fitting_jobs(runs: list[Path], jobs: int, free_gb: float) -> int:
     """So many runs at once that the largest ones fit into the free memory together; at least one"""
     need = []
@@ -307,38 +325,39 @@ def evaluate(campaign: Path, jobs: int = 4, say=print) -> dict:
             say(f"{i}/{len(runs)} {run.name}: {how}" + (f" ({r['health']['fault']})" if r["health"]["fault"] else ""))
             results.append(r)
     good = [r for r in results if r["health"]["status"] == "sound"]
-    detector, episodes, grouping, groups, congestion, events = ([x for r in good for x in r[k]] for k in
-                                                                ("detector", "episodes", "grouping", "groups", "congestion", "events"))
+    grouping, groups, congestion, events = ([x for r in good for x in r[k]] for k in ("grouping", "groups", "congestion", "events"))
+    detectors = {n: summarize_detector([r if n == DETECTORS[0] else r["other_detectors"][n] for r in good]) for n in DETECTORS}
+    main = detectors[DETECTORS[0]]
     # the scorers write "" where there is no value; JSON gave it back as it was, numbers unchanged
     grouping = [{k: "" if v is None else v for k, v in r.items()} for r in grouping]
-    d_key, g_key = ("group", "value", "start"), ("group", "value", "links", "method")
-    d_sum = with_intervals(D.summarize(detector, episodes), [D.summarize(*x) for x in by_config(detector, episodes)], d_key,
-                           ("found", "chance", "late", "covered")) if detector else []
-    false_alarm_intervals(d_sum, detector)
-    h_rows = H.per_run(detector, episodes)
-    h_sum = with_intervals(H.summarize(h_rows, episodes), [H.summarize(*x) for x in by_config(h_rows, episodes)], H.KEY, ("share", "found", "chance", "in_time"))
+    g_key = ("group", "value", "links", "method")
     g_sum = with_intervals(S.summarize(grouping, groups), [S.summarize(*x) for x in by_config(grouping, groups)], g_key,
                            (*S.MEASURES, "found", "right_share")) if grouping else []
     sizes = S.by_size(grouping, groups) if grouping else []
-    c_sum = summarize_congestion(congestion, episodes)
-    alarm_runs = [r["false_alarm_run"] for r in good]
-    f_sum = F.summarize(alarm_runs)
+    c_sum = summarize_congestion(congestion, main["episodes"])
     health = [r["health"] for r in results]
     data = {"campaign": campaign.name, "made": time.strftime("%Y-%m-%d %H:%M"), "evaluation_code": code, "commit": code_version()["commit"],
-            "detector_name": DETECTOR, "methods": list(METHODS), "min_configs": MIN_CONFIGS, "cautions": cautions(good, health, grouping),
-            "runs": [r["about"] | {"status": r["health"]["status"]} for r in results], "health": health, "congestion": c_sum, "detector": d_sum, "harm": h_sum,
-            "false_alarms": f_sum, "false_alarm_runs": alarm_runs, "false_alarm_growth": F.distribution(alarm_runs),
-            "grouping": g_sum, "grouping_sizes": sizes, "events": events, "episodes": episodes, "groups": groups, "detector_runs": detector, "grouping_runs": grouping}
+            "detector_name": DETECTORS[0], "methods": list(METHODS), "min_configs": MIN_CONFIGS, "cautions": cautions(good, health, grouping),
+            "runs": [r["about"] | {"status": r["health"]["status"]} for r in results], "health": health, "congestion": c_sum,
+            **main, "other_detectors": {n: detectors[n] for n in DETECTORS[1:]},
+            "grouping": g_sum, "grouping_sizes": sizes, "events": events, "groups": groups, "grouping_runs": grouping}
     out.mkdir(exist_ok=True)
     (out / "results.json").write_text(json.dumps(plain(data)))
 
     def flat(rows):
         return [{k: v for k, v in r.items() if k != "interval"} | {f"{m}_{end}": (i[n] if i else "") for m, i in r.get("interval", {}).items()
                                                                    for n, end in enumerate(("low", "high"))} for r in rows]
+
+    def each(key, fields=None):
+        """The rows of all detectors in one table, with the detector's name in front"""
+        rows = [{"detector_name": n, **r} for n, t in detectors.items() for r in flat(t[key])]
+        return rows, ("detector_name", *fields) if fields else None
+    alarms = [{"detector_name": n, **x} for n in DETECTORS for r in good for x in (r if n == DETECTORS[0] else r["other_detectors"][n])["false_alarms"]]
     for name, rows, fields in (("health", [h | {"warnings": " | ".join(h["warnings"])} for h in health], HEALTH), ("events", events, EVENTS),
-                               ("congestion", c_sum, None), ("congestion-runs", congestion, CONGESTION), ("detector", flat(d_sum), None),
-                               ("detector-runs", detector, D.RUN), ("harm", flat(h_sum), None), ("harm-runs", h_rows, H.RUN), ("detector-congestions", episodes, D.EPISODE), ("false-alarms", (x for r in good for x in r["false_alarms"]), F.ALARM),
-                               ("false-alarms-runs", alarm_runs, F.RUN), ("false-alarms-summary", f_sum, F.SUMMARY), ("grouping", flat(g_sum), None),
+                               ("congestion", c_sum, None), ("congestion-runs", congestion, CONGESTION), ("detector", *each("detector")),
+                               ("detector-runs", *each("detector_runs", D.RUN)), ("harm", *each("harm")), ("harm-runs", *each("harm_runs", H.RUN)),
+                               ("detector-congestions", *each("episodes", D.EPISODE)), ("false-alarms", alarms, ("detector_name", *F.ALARM)),
+                               ("false-alarms-runs", *each("false_alarm_runs", F.RUN)), ("false-alarms-summary", *each("false_alarms", F.SUMMARY)), ("grouping", flat(g_sum), None),
                                ("grouping-sizes", sizes, S.SIZE), ("grouping-runs", grouping, S.RUN), ("grouping-groups", groups, S.GROUP)):
         if fields or rows:
             fields = fields or tuple(rows[0])

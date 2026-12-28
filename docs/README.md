@@ -213,6 +213,7 @@ Tables are CSV; packet traces are Parquet, or CSV when the image has no pyarrow 
 | `truth/congestion.csv`, `-clients.csv`, `-timeline.csv`, `-params.json` | congestion ground truth per client ([spec](design/ground-truth.md)), written after every run: episodes; normal latency and time per label; the labels over time; the parameters. Other parameters: `python -m evaluation.truth.congestion RUN --late 200 --out DIR` |
 | `truth/congestion-cause.csv`, `-cause-parts.csv` | why each episode happened, and its parts over time (network, recovering, slow sender, other), from the router records; for scoring only, written by `python -m evaluation.truth.cause RUN` |
 | `detector/gcc.csv` | alarms of the GCC-based detector (on, off, run time in s), written by `python -m evaluation.detector.gcc RUN` |
+| `detector/gcc_30ms.csv` | the same alarms with the second condition ([rules](design/detector-scoring.md#second-detector-gcc--30-ms)), written by the campaign evaluation |
 | `logs/` | stdout/stderr of every process |
 
 Timestamps: `*_us` columns are `CLOCK_REALTIME` microseconds. `*_mono_ns` are

@@ -32,6 +32,15 @@ A detector writes `<RUN>/detector/<name>.csv` with `run_id, client_id, t_on, t_o
 
 Repeated runs of a configuration (`-r1`, `-r2`) are added up. The result is the mean over configurations, in total, per congestion controller and per queue type.
 
+## Second detector: GCC + 30 ms
+
+Approved by the user, 28 December 2026. `evaluation/detector/gcc_30ms.py`. It stands beside GCC, which is not changed, and both are scored by the same rules for every run. The CSV tables have the column `detector_name`; the main detector is `gcc`.
+
+- An alarm of GCC counts only when, at most 1 s later, the one-way delay has been 30 ms or more above the lowest delay of the last 10 s for 100 ms
+- The alarm starts at that moment, not at GCC's: waiting for the confirmation costs time in the score
+- Reason: about 70 % of GCC's false alarms are short delays that never become a congestion
+- **30 ms was chosen on repetition 1 of the emulation**, where 40 and 50 ms were tried as well. That repetition is no independent test of it. Report repetition 2 and later, and the simulation. Near 50 ms the rule would only copy the label's own limit
+
 ## By harm
 
 Approved by the user, 27 December 2026. `evaluation/scoring/harm.py`, part of the campaign evaluation: `harm.csv` has the means over configurations, `harm-runs.csv` every run. The levels are in the [ground truth](ground-truth.md), 4.10.

@@ -48,8 +48,9 @@ def camp(tmp_path, monkeypatch):
             return {"health": health, "about": base}
         det = base | dict.fromkeys(E.D.RUN[5:], 0) | {"start": "network", "congestions": 2, "found": 1, "congestions_all": 2, "found_all": 1, "congested_s": 4.0, "clear_s": 100.0, "watched_s": 104.0}
         ep = dict.fromkeys(E.D.EPISODE, 0) | {"run_id": run.name, "client_id": "a1", "start": "network", "found": 1, "delay_s": 0.2, "congested_s": 2.0} | {f"level_{d}": "mild" for d in (600, 400, 300)}
-        return {"health": health, "about": base, "methods": {"hayes": "ValueError: x"}, "detector": [det], "episodes": [ep, ep], "false_alarms": [],
-                "false_alarm_run": dict.fromkeys(E.F.RUN, 0) | base, "grouping": [], "groups": [],
+        score = {"detector": [det], "episodes": [ep, ep], "false_alarms": [], "false_alarm_run": dict.fromkeys(E.F.RUN, 0) | base}
+        other = score | {"detector": [det | {"found": 2, "found_all": 2}]}
+        return {"health": health, "about": base, "methods": {"hayes": "ValueError: x"}, **score, "other_detectors": {n: other for n in E.DETECTORS[1:]}, "grouping": [], "groups": [],
                 "congestion": [{k: det.get(k, 1) for k in E.CONGESTION}], "events": []}
     monkeypatch.setattr(E, "evaluate_run", pretend)
     monkeypatch.setattr(E, "run_finished", lambda d: True)
@@ -64,6 +65,10 @@ def test_faulty_run_is_listed_and_left_out(camp):
     assert {r["run_id"] for r in d["detector_runs"]} == {"a-r1", "a-r2"}
     assert [(r["congestions"], r["found"], r["configs"]) for r in d["detector"] if r["group"] == "all"] == [(4, 0.5, 1)]
     assert [(r["level"], r["congestions"]) for r in d["harm"] if r["group"] == "all" and r["player_ms"] == 600] == [("mild", 4), ("serious", 0), ("harmful", 0)]
+    other, = d["other_detectors"].values()                       # beside it, never mixed with it
+    assert [(r["congestions"], r["found"]) for r in other["detector"] if r["group"] == "all"] == [(4, 1.0)]
+    table = [x.split(",")[:3] for x in (folder / "evaluation" / "detector.csv").read_text().splitlines()]
+    assert table[0][0] == "detector_name" and [x[0] for x in table[1:] if x[1] == "all"] == list(E.DETECTORS)
     text = " ".join(d["cautions"])
     assert "Only 1 different configurations" in text and "1 of 3 runs" in text and "hayes (a-r1)" in text
     assert json.loads((folder / "evaluation" / "results.json").read_text())["detector"][0]["found"] == 0.5

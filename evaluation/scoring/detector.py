@@ -109,8 +109,9 @@ def queue_type(topo, scen) -> str:
     return kinds.pop() if len(kinds) == 1 else "mix" if kinds else "none"
 
 
-def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict], list[dict]]:
-    """(congestions, one row per cause, per client what evaluation/scoring/false_alarms.py explains) of a run"""
+def score_run(run: Path, detector: str, causes: list[dict] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+    """(congestions, one row per cause, per client what evaluation/scoring/false_alarms.py explains) of a run.
+    causes: the rows of K.compute when they are there already, which saves most of the time"""
     run = Path(run)
     topo = load_topology(run / "topology.yaml")
     scen = load_scenario(run / "scenario.yaml", topo)
@@ -121,7 +122,7 @@ def score_run(run: Path, detector: str) -> tuple[list[dict], list[dict], list[di
     if unknown := set(alarms) - set(topo.subscribers):
         raise ValueError(f"{run}: alarms of unknown clients {sorted(unknown)}")
     labels, clients, timeline = G.compute(run)
-    causes = {(r["client_id"], r["t_onset"]): r["start"] for r in K.compute(run)[0]}
+    causes = {(r["client_id"], r["t_onset"]): r["start"] for r in (K.compute(run)[0] if causes is None else causes)}
     episodes, checked, false, clear = [], [], {True: 0, False: 0}, {True: 0.0, False: 0.0}
     for c in clients:
         sid = c["client_id"]

@@ -222,13 +222,13 @@ async function openResults(r, g, host) {
   const c = campaigns.find((x) => x.campaign === r.campaign);
   if (!c) throw new Error(`There is no campaign ${r.campaign}`);
   if (!c.evaluated) { host.replaceChildren(notEvaluated(r.campaign)); return; }
-  const d = await getResults(r.campaign);
+  const d = seenBy(await getResults(r.campaign), r.q.det);
   const vsName = campaigns.some((x) => x.campaign === r.q.vs && x.evaluated) ? r.q.vs : "";
-  const vs = vsName ? await getResults(vsName) : null;
+  const vs = vsName ? seenBy(await getResults(vsName), d.det) : null;
   if (g !== generation) return;
   const split = SPLITS[r.q.split] ? r.q.split : "all", several = d.grouping.some((x) => x.links === "several");
   const links = ["one", "several"].includes(r.q.links) ? r.q.links : several ? "several" : "one";
-  const change = (q) => { const y = scrollY; go("results", r.campaign, null, { split, links, vs: vsName, ...q }); keepScroll = y; };
+  const change = (q) => { const y = scrollY; go("results", r.campaign, null, { split, links, vs: vsName, det: d.det, ...q }); keepScroll = y; };
   const sound = d.runs.filter((x) => x.status === "sound").length;
   const root = node(`<div><div id="run-heading"><h2>${esc(d.campaign)}</h2><p class="muted">Evaluated ${esc(d.made)} · code ${esc((d.commit || "").slice(0, 10))} · ${sound} of ${d.runs.length} runs used</p></div></div>`);
   if (c.runs.some((x) => x.remade || x.status === "not evaluated")) root.append(node(`<div class="error">Some runs were made after this scoring. Score the campaign again.</div>`));
@@ -238,6 +238,7 @@ async function openResults(r, g, host) {
 
   const controls = node(`<div class="panel controls"><label>Split by<select id="r-split">${Object.entries(SPLITS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
     <label>Beside another campaign<select id="r-vs"><option value="">None</option>${campaigns.filter((x) => x.evaluated && x.campaign !== r.campaign).map((x) => `<option>${esc(x.campaign)}</option>`).join("")}</select></label></div>`);
+  if (d.detector_names.length > 1) controls.append(detectorChoice(d, (det) => change({ det })));
   controls.querySelector("#r-split").value = split;
   controls.querySelector("#r-vs").value = vsName;
   controls.querySelector("#r-split").onchange = (e) => change({ split: e.target.value });
@@ -251,6 +252,30 @@ async function openResults(r, g, host) {
 }
 let keepScroll = null;
 
+const DETECTOR = { gcc: "GCC", gcc_30ms: "GCC + 30 ms" };
+const detectorName = (x) => DETECTOR[x] || x;
+// The results or a run as one detector sees them. `det`: its name in the address, empty for the main one
+function seenBy(d, det) {
+  const main = d.detector_name, names = [main, ...Object.keys(d.other_detectors || {})];
+  return { ...d, ...(d.other_detectors?.[det] || {}), det: d.other_detectors?.[det] ? det : "", detector_name: d.other_detectors?.[det] ? det : main, detector_names: names, seen: (n) => (n === main ? d : d.other_detectors[n]) };
+}
+function detectorChoice(d, change) {
+  const box = node(`<label>Detector<select class="det">${d.detector_names.map((n) => `<option value="${esc(n === d.detector_names[0] ? "" : n)}">${esc(detectorName(n))}</option>`).join("")}</select></label>`);
+  const s = box.querySelector("select");
+  s.value = d.det; s.onchange = () => change(s.value);
+  return box;
+}
+function detectorsSideBySide(d, split) {
+  if (d.detector_names.length < 2) return "";
+  const harmful = (n, x) => same(d.seen(n).harm?.filter((h) => h.player_ms === 600 && h.level === "harmful"), x, "group", "value", "start");
+  return `<h3>Side by side: network congestions</h3>${table(`<th>${split === "all" ? "" : SPLITS[split]}</th><th class="l">Detector</th><th>Found</th><th>By chance</th><th>Too late</th><th>Median delay s</th><th>False alarms / clear hour</th><th>Harmful ones found</th><th>Their warning, median s</th>`,
+    d.seen(d.detector_names[0]).detector.filter((x) => x.group === split && x.start === "network").flatMap((row) => d.detector_names.map((n) => {
+      const x = same(d.seen(n).detector, row, "group", "value", "start"), h = x && harmful(n, x);
+      return x ? `<tr><td>${esc(splitName(x))}</td><td class="l">${esc(detectorName(n))}</td>${["found", "chance", "late"].map((k) => valueCell(x, k, pct)).join("")}${valueCell(x, "delay_median_s", (v) => num(v, 3))}${
+        valueCell(x, "false_per_clear_hour", (v) => num(v, 0))}${h ? valueCell(h, "found", pct) + valueCell(h, "warning_median_s", (v) => num(v, 2)) : "<td>–</td><td>–</td>"}</tr>` : "";
+    })).join(""))}<p class="muted">GCC + 30 ms: an alarm of GCC counts only when, within 1 s, the delay has been 30 ms or more above the lowest of the last 10 s for 100 ms.</p>`;
+}
+
 function tiles(d, sound) {
   const net = d.congestion.find((x) => x.group === "all" && x.start === "network");
   const det = d.detector.find((x) => x.group === "all" && x.start === "network");
@@ -259,7 +284,7 @@ function tiles(d, sound) {
   const tile = (k, v, n) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`;
   return node(`<div class="tiles">${tile("Sound runs", `${sound} / ${d.runs.length}`, `${new Set(d.runs.map((x) => x.config)).size} configurations`)}${
     tile("Network congestions", net ? net.congestions : 0, net ? `in ${net.runs} runs, ${pct(net.share_of_time)} of the time` : "none")}${
-    tile(`Found by ${esc(d.detector_name.toUpperCase())}`, det ? pct(det.found) : "–", det ? `by chance ${pct(det.chance)} · median ${num(det.delay_median_s, 3)} s` : "")}${
+    tile(`Found by ${esc(detectorName(d.detector_name))}`, det ? pct(det.found) : "–", det ? `by chance ${pct(det.chance)} · median ${num(det.delay_median_s, 3)} s` : "")}${
     tile("False alarms", det ? num(det.false_per_clear_hour, 0) : "–", "per hour of clear time and client")}${
     tile("Best grouping method", best ? pct(best.exact) : "–", best ? `${esc(methodName(best.method))}, exactly right · ${kind === "one" ? "one link at a time only" : "several links"}` : "no answer")}</div>`);
 }
@@ -311,7 +336,7 @@ const around = (from, to) => ({ from: Math.max(0, from - 3).toFixed(1), to: (to 
 
 function detectorPanel(d, vs, split) {
   const rows = d.detector.filter((x) => x.group === split);
-  const p = node(`<section class="panel" id="p-detector"><h3>Detector: ${esc(d.detector_name.toUpperCase())}</h3>
+  const p = node(`<section class="panel" id="p-detector">${detectorsSideBySide(d, split)}<h3>Detector: ${esc(detectorName(d.detector_name))}</h3>
     <p class="muted">Found: a new alarm at most 1 s after the latency started to rise. By chance: the same alarms at shifted times. Mean over configurations${
       rows.some((x) => x.interval?.found) ? ", with the 95 % interval" : ""}. False alarms count per client, whatever starts the congestions. Congestions of the control client count here too. Congestions that start within 3 s after their client went up a quality are left out; the last two columns are with them.</p>${
     table(`<th>${split === "all" ? "" : SPLITS[split]}</th><th class="l">Start</th><th>Configs</th><th>Congestions</th><th>Found</th><th>By chance</th><th>Too late</th><th>Median delay s</th><th>90 % delay s</th><th>Time covered</th><th>False alarms / clear hour</th><th>Control client</th><th>All congestions</th><th>Found of all</th>`,
@@ -325,7 +350,7 @@ function detectorPanel(d, vs, split) {
   p.append(jumpList("Congestions not found", head, d.episodes.filter((x) => !x.found && !x.after_up).sort((a, b) => b.congested_s - a.congested_s),
     (x) => `<td>${esc(x.run_id)}</td><td class="l">${esc(x.client_id)}</td><td class="l">${esc(x.start)}</td><td>${num(x.t_rise, 1)}</td><td>${num(x.congested_s, 1)}</td><td class="l">${
       x.late ? "later than 1 s" : "none"}</td>`,
-    (x) => ["run", d.campaign, x.run_id, { ...around(x.t_rise, x.t_end), client: x.client_id }]));
+    (x) => ["run", d.campaign, x.run_id, { ...around(x.t_rise, x.t_end), client: x.client_id, det: d.det }]));
   return p;
 }
 const LEVEL = { mild: "mild: less than half of the buffer used", serious: "serious: half or more, no frame missed", harmful: "harmful: a frame was not there in time" };
@@ -367,7 +392,7 @@ function falseAlarmPanel(d, split) {
   p.append(jumpList("Per run", `<th>Run</th><th>False alarms</th><th>Per clear hour</th><th>Short delay</th><th>Queue grew, median ms</th><th>90 %</th><th>Longest frame delay, median ms</th><th>Buffer used, median</th><th>Less than 0.5 s after a keyframe</th>`,
     [...d.false_alarm_runs].sort((a, b) => b.false_alarms / (b.clear_s || 1) - a.false_alarms / (a.clear_s || 1)),
     (x) => `<td>${esc(x.run_id)}</td><td>${x.false_alarms}</td><td>${perHour(x)}</td>${share(x, "n_short delay", "random_short delay")}${ms(x, "queue_grew_ms")}<td>${num(x.queue_grew_ms_p90, 0)}</td>${ms(x, "frame_ms")}<td>${pct(x.buffer_used_median)}<span class="iv">at random ${pct(x.random_buffer_used_median)}</span></td>${share(x, "keyframe", "random_keyframe")}`,
-    (x) => ["run", d.campaign, x.run_id, {}], true));
+    (x) => ["run", d.campaign, x.run_id, { det: d.det }], true));
   return p;
 }
 function drawCdf(d, split) {
@@ -455,7 +480,7 @@ const dashOf = (names, name) => DASHES[Math.floor(Math.max(0, names.indexOf(name
 async function openRun(r, g, host) {
   host.classList.add("updating");
   let info;
-  try { info = await api("/api/run", { campaign: r.campaign, run: r.run }); } finally { host.classList.remove("updating"); }
+  try { info = seenBy(await api("/api/run", { campaign: r.campaign, run: r.run }), r.q.det); } finally { host.classList.remove("updating"); }
   if (g !== generation) return;
   const h = info.health;
   const root = node(`<div>
@@ -522,20 +547,22 @@ function runBody(info) {
 const EDGES = (x) => Object.keys(x).filter((k) => /^grew_\d+$/.test(k)).map((k) => +k.slice(5)).sort((a, b) => a - b);
 function runTables(info, host) {
   const links = (e) => [...new Set(info.links.filter((x) => x.client_id === e.client_id && x.t_start < e.t_end && x.t_end > e.t_onset).map((x) => x.link))].join(", ");
-  host.append(jumpList("Congestions of this run", `<th>Client</th><th class="l">Start</th><th class="l">Harm</th><th class="l">Link</th><th>Rise at s</th><th>Lasted s</th><th class="l">${esc(Object.keys(info.alarms)[0]?.toUpperCase() || "Detector")}</th>`, [...info.episodes].sort((a, b) => a.t_rise - b.t_rise),
+  host.append(jumpList("Congestions of this run", `<th>Client</th><th class="l">Start</th><th class="l">Harm</th><th class="l">Link</th><th>Rise at s</th><th>Lasted s</th><th class="l">${esc(detectorName(info.detector_name) || "Detector")}</th>`, [...info.episodes].sort((a, b) => a.t_rise - b.t_rise),
     (x) => `<td>${esc(x.client_id)}</td><td class="l">${esc(x.start)}</td><td class="l">${esc(x.level_600 || "–")}</td><td class="l">${esc(links(x)) || "–"}</td><td>${num(x.t_rise, 2)}</td><td>${num(x.congested_s, 2)}</td><td class="l">${
       x.found ? `found after ${num(x.delay_s, 3)} s` : x.late ? "alarm later than 1 s" : "no alarm"}</td>`,
-    (x) => ["run", info.campaign, info.run, { ...around(x.t_rise, x.t_end), client: x.client_id, method: shown?.method }]));
+    (x) => ["run", info.campaign, info.run, { ...around(x.t_rise, x.t_end), client: x.client_id, method: shown?.method, det: info.det }]));
   if (info.false_alarms.length) {
     const x = info.false_alarm_run, total = (k) => EDGES(x).reduce((n, a) => n + x[`${k}${a}`], 0) || 1;
     host.append(jumpList("False alarms of this run", `<th>Client</th><th class="l">Controller</th><th>At s</th><th class="l">What was there</th><th>Queue grew ms</th><th>Highest queue ms</th><th>Delay grew ms</th><th>Longest frame delay ms</th><th>Buffer used</th><th>s after a keyframe</th>`,
       [...info.false_alarms].sort((a, b) => a.t_on - b.t_on),
       (a) => `<td>${esc(a.client_id)}</td><td class="l">${esc(a.cc)}</td><td>${num(a.t_on, 2)}</td><td class="l">${esc(a.kind)}</td>${["queue_grew_ms", "queue_ms", "delay_grew_ms", "frame_ms"].map((k) => `<td>${num(a[k], 0)}</td>`).join("")}<td>${pct(a.buffer_used)}</td><td>${num(a.since_keyframe_s, 2)}</td>`,
-      (a) => ["run", info.campaign, info.run, { ...around(a.t_on, a.t_on), client: a.client_id, method: shown?.method }]));
+      (a) => ["run", info.campaign, info.run, { ...around(a.t_on, a.t_on), client: a.client_id, method: shown?.method, det: info.det }]));
     host.append(node(`<details><summary>What was there at the false alarms</summary>${table(`<th class="l">What was there</th><th>False alarms</th><th>Share</th><th>At random</th>`,
       Object.keys(ALARM_KIND).filter((k) => x[`n_${k}`] || x[`random_${k}`]).map((k) => `<tr><td class="l">${esc(ALARM_KIND[k])}</td><td>${x[`n_${k}`]}</td><td>${pct(x[`n_${k}`] / x.false_alarms)}</td><td>${pct(x[`random_${k}`] / x.false_alarms)}</td></tr>`).join(""))}
       <p class="muted">How much the router queue grew in the 0.5 s before the alarm</p>${growthBars(EDGES(x).map((a, i, all) => ({ from_ms: a, to_ms: all[i + 1] ?? "", share: x[`grew_${a}`] / total("grew_"), random_share: x[`random_grew_${a}`] / total("random_grew_") })))}</details>`));
   }
+  if (info.detector_names.length > 1) host.prepend(node(`<div class="panel controls"></div>`));
+  host.querySelector(":scope > .controls")?.append(detectorChoice(info, (det) => go("run", info.campaign, info.run, { ...route.q, det })));
   const det = info.detector.find((x) => x.start === "network"), chips = [];
   if (det) chips.push(["Network congestions found", `${det.found} of ${det.congestions}`], ["False alarms per clear hour", det.clear_s ? num(det.false_alarms / det.clear_s * 3600, 0) : "–"]);
   const harmful = info.episodes.filter((x) => x.start === "network" && x.level_600 === "harmful" && !x.after_up);
@@ -593,7 +620,7 @@ function changedRun() {
 function rememberWindow() {
   if (route.view !== "run" || !shown) return;
   const { window: w, info, focus, method } = shown, whole = w.min <= 0 && w.max >= info.end;
-  const h = link("run", info.campaign, info.run, { from: whole ? "" : w.min.toFixed(2), to: whole ? "" : w.max.toFixed(2), client: focus, method });
+  const h = link("run", info.campaign, info.run, { from: whole ? "" : w.min.toFixed(2), to: whole ? "" : w.max.toFixed(2), client: focus, method, det: info.det });
   if (h !== location.hash) history.replaceState(null, "", h);
 }
 async function setMethod(method, redraw = true) {
@@ -653,7 +680,7 @@ function setFocus(c) { shown.focus = shown.focus === c ? null : c; if (shown.foc
 const at = (spans, client, t, key = "client_id") => spans?.find((x) => x[key] === client && x.t_start <= t && t < x.t_end);
 function renderTimeline() {
   const s = shown, { info, window: w } = s, host = el("timeline"), names = info.clients_list.filter((c) => !s.off.has(c));
-  const alarms = Object.values(info.alarms || {})[0] || [], wrong = new Map((info.false_alarms || []).map((x) => [`${x.client_id}/${x.t_on.toFixed(6)}`, x]));
+  const alarms = info.alarms?.[info.detector_name] || [], wrong = new Map((info.false_alarms || []).map((x) => [`${x.client_id}/${x.t_on.toFixed(6)}`, x]));
   const wrongOf = (x) => wrong.get(`${x.client}/${x.t_on.toFixed(6)}`), method = s.groups[s.method];
   const rowH = method ? 38 : 24, top = 22, W = Math.max(320, host.clientWidth), H = top + names.length * rowH + 22, x0 = MARGIN.left, x1 = W - MARGIN.right;
   const sx = (t) => x0 + (t - w.min) / (w.max - w.min) * (x1 - x0);
