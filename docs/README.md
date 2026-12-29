@@ -153,6 +153,9 @@ python -m quiclab run -c configs/topologies/shared.yaml -s configs/scenarios/sha
 .venv/bin/python experiments/run.py status --watch
 .venv/bin/python experiments/run.py start emulation --only Q1,S8 --background    # of the 26 scenarios; --repeat 10 for the campaign
 .venv/bin/python experiments/run.py start simulation --only SIM3 --background   # in the simulator; goes to .sim-runs/
+.venv/bin/python experiments/run.py start simulation --repeat 2 --parallel 8 --truth-only --background    # eight at once; only the ground truth, no detector and no grouping method
+.venv/bin/python -m evaluation.partial .sim-runs/<folder> --without rmcat    # evaluated without the slowest grouping method
+.venv/bin/python -m evaluation.partial .sim-runs/<folder> --fill    # adds that method later
 .venv/bin/python experiments/run.py stop [--now]                      # after the run that is on; --now: at once, that run is lost
 ```
 

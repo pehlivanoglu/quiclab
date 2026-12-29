@@ -12,7 +12,10 @@
 A suite is a file with `plans(seed) -> list[Plan]` (quiclab/campaign.py): it says which runs there are, nothing else. Add it
 to SUITES. The runs are called <name>-r<seed> (0.5 is written 0p5); --repeat 3 makes all runs with seed 1, then all with 2, then all with 3.
 A suite of the simulator says so in its plans (Plan.simulator); its campaigns are in .sim-runs/, all others in .runs/.
-At the end a campaign of the testbed is evaluated (evaluation/campaign.py) unless --no-evaluate is given.
+--parallel 2 makes two simulations at once; the testbed always makes one run at a time.
+At the end the campaign is evaluated (evaluation/campaign.py). --no-evaluate leaves that out, --without rmcat only the slowest
+grouping method (half of the time with 1000 clients); evaluation/partial.py --fill adds it later. --truth-only writes only who was congested
+when, why, on which link and with whom (<run>/truth/), without any detector or grouping method.
 """
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -46,6 +50,7 @@ SUITES = {
     "emulation": ("experiments/emulation.py", {}, "the 26 scenarios on the testbed; --repeat 10 for all 170 runs. N4 is the plan of SIM1"),
     "emulation-fixed": ("experiments/emulation.py", {"test": "fixed"}, "8 of the 26 scenarios again without bitrate adaptation, same seeds"),
     "training": ("experiments/training.py", {}, "15 kinds of run to train a learned detector on; every seed draws other ones, --repeat 4 for 60 runs"),
+    "training-sim": ("experiments/training.py", {"simulator": True}, "nine of these kinds in the simulator, other draws; --repeat 4 for 36 runs"),
     "abr": ("experiments/abr.py", {}, "the bitrate adaptation, 10 tests with 3 controllers in one run of 3 minutes; --repeat 3"),
     "abr-sim": ("experiments/abr.py", {"simulator": True}, "nine of the tests in the simulator, with BBR; about 10 s"),
     "copa": ("experiments/emulation.py", {"test": "copa"}, "Copa with and without copaUseRttStanding, with and without jitter: 4 runs of 80 s"),
@@ -120,6 +125,23 @@ def status_text(folder: Path) -> str:
     return "\n".join(lines)
 
 
+def write_truth(runs: list[Path], jobs: int) -> bool:
+    """The ground truth of these runs, without the evaluation; False if one failed"""
+    from evaluation.campaign import fitting_jobs, free_memory_gb
+
+    def one(run: Path) -> bool:
+        for part in ("cause", "groups"):                 # the labels are there since the recording; cause and groups need them
+            if subprocess.run([sys.executable, "-W", "ignore", "-m", f"evaluation.truth.{part}", str(run)], cwd=ROOT, stdout=subprocess.DEVNULL).returncode:
+                print(f"{run.name}: no ground truth, evaluation.truth.{part} failed", flush=True)
+                return False
+        print(f"{run.name}: ground truth written", flush=True)
+        return True
+    if not runs:
+        return True
+    with ThreadPoolExecutor(fitting_jobs(runs, jobs, free_memory_gb())) as pool:
+        return all(list(pool.map(one, runs)))
+
+
 def start(a) -> int:
     plans = select(a.suite, a.repeat, a.seed, a.only)
     home = RUNS if plans[0].simulator is None else SIM_RUNS
@@ -129,12 +151,17 @@ def start(a) -> int:
         raise Q.CampaignError(f"{folder} belongs to the suite {old}")
     if on := Q.running():
         raise Q.CampaignError(f"another campaign is running: {on}")
+    if a.parallel < 1 or a.parallel > 1 and home == RUNS:
+        raise Q.CampaignError("--parallel is for the simulator only, and at least 1")
     if a.background:
         folder.mkdir(parents=True, exist_ok=True)
         argv = [sys.executable, str(Path(__file__).resolve()), "start", a.suite, "--campaign", str(folder), "--repeat", str(a.repeat), "--seed", str(a.seed)]
         argv += ["--only", a.only] if a.only else []
         argv += ["--max-runs", str(a.max_runs)] if a.max_runs is not None else []
+        argv += ["--parallel", str(a.parallel)] if a.parallel > 1 else []
         argv += ["--no-evaluate"] if a.no_evaluate else []
+        argv += ["--without", a.without] if a.without else []
+        argv += ["--truth-only"] if a.truth_only else []
         with (folder / "output.log").open("a") as out:
             child = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
         for _ in range(1200):                            # it checks all plans first, which takes some seconds
@@ -147,13 +174,19 @@ def start(a) -> int:
         show(plans)
         print(f"started in the background: {folder}\n  .venv/bin/python experiments/run.py status --watch\n  .venv/bin/python experiments/run.py stop")
         return 0
-    code = Q.Campaign(folder, plans, a.suite).run(a.max_runs)
-    if home == SIM_RUNS and (runs := [str(folder / p.name) for p in plans if run_finished(folder / p.name)]):
+    code = Q.Campaign(folder, plans, a.suite, a.parallel).run(a.max_runs)
+    if home == SIM_RUNS and (runs := [str(d) for d in sorted(folder.iterdir()) if (d / "topology.yaml").exists() and run_finished(d)]):
         # every report on simulator runs has this table (user, 2026-11-20): a lost client is reported, it is no fault
         subprocess.run([sys.executable, "simulation/simlab/disconnects.py", *runs, "--md", str(folder / "disconnects.md")], cwd=ROOT)
-    if code in (0, 1) and not a.no_evaluate:
+    if code in (0, 1) and a.truth_only:
+        print("writing the ground truth", flush=True)
+        if not write_truth([folder / p.name for p in plans if run_finished(folder / p.name)], a.parallel):
+            print("the ground truth is not complete; the recordings are not affected", flush=True)
+            return 1
+    elif code in (0, 1) and not a.no_evaluate:
         print("evaluating the campaign", flush=True)
-        if subprocess.run([sys.executable, "-m", "evaluation.campaign", str(folder)], cwd=ROOT).returncode:
+        if subprocess.run([sys.executable, "-m", *(["evaluation.partial", str(folder), "--without", a.without] if a.without else ["evaluation.campaign", str(folder)])],
+                          cwd=ROOT).returncode:
             print("the evaluation failed; the recordings are not affected", flush=True)
     return code
 
@@ -196,7 +229,11 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--campaign", type=Path, help="folder; default .runs/<date>_<suite> (.sim-runs/ for the simulator)")
             p.add_argument("--max-runs", type=int, help="stop after this many")
             p.add_argument("--background", action="store_true")
-            p.add_argument("--no-evaluate", action="store_true")
+            p.add_argument("--parallel", type=int, default=1, help="so many simulations at once; not for the testbed")
+            after = p.add_mutually_exclusive_group()
+            after.add_argument("--no-evaluate", action="store_true", help="only record")
+            after.add_argument("--truth-only", action="store_true", help="record and write the ground truth; no detector, no grouping method")
+            after.add_argument("--without", choices=("rmcat",), help="evaluate without this grouping method; it can be added later")
     p = sub.add_parser("status", help="what a campaign is doing")
     p.add_argument("campaign", nargs="?", type=Path)
     p.add_argument("--watch", action="store_true", help="again every 5 s until it ends")

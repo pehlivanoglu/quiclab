@@ -44,6 +44,10 @@ The labels come from the recording ([ground truth](ground-truth.md)), never from
 
 E11 to E15 have no web transfers in the background: these congest a link for a moment.
 
+## In the simulator
+
+Added on 29 December 2026: suite `training-sim`, 9 kinds, 4 draws, 36 runs of 300 s. The simulator has no TCP, one controller per run, no fq_codel, no RED on a link whose rate changes, and no change of delay, jitter or loss. So E3, E4, E5, E10, E13 and E14 are left out. The others follow the tables above with these differences: BBR for every client, UDP alone as background, and other draws than on the testbed. Draw 4 is for validation. SIM1 to SIM6 stay the test. Only the ground truth is written (`--truth-only`).
+
 ## Is it enough?
 
 Not known beforehand. Train with 15, 30 and 45 runs and compare on the validation runs. When 45 is still clearly better than 30, record more draws in the same folder: `--repeat 8`.

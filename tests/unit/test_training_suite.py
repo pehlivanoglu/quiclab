@@ -151,3 +151,24 @@ def test_the_planned_overloads_are_overloads(plans):
                 floor = (background(p, x) + e["bursts"][0]["rate_mbps"] * UDP_WIRE + 0.8 * VIDEO_WIRE * len(links[x])) / mbps[x]
                 assert 1.04 <= floor <= 1.41 and ("ramp_up_s" in e) == (kind == "E1")
                 assert kind == "E2" or 18 <= e["ramp_up_s"] <= 61
+
+
+def test_the_simulated_draws(plans, tmp_path):
+    """Only what the simulator has, and other draws than on the testbed"""
+    sys.path.insert(0, str(Path(T.__file__).parents[1] / "simulation" / "simlab"))
+    import plan as S
+    for seed in SEEDS:
+        made = T.plans(seed, simulator=True)
+        assert [p.info["scenario"] for p in made] == list(T.SIMULATED) and all(p.simulator == () for p in made)
+        for p in made:
+            folder = tmp_path / f"{p.name}-{seed}"
+            topology, scenario = Q.write_plan(folder, p)
+            topology.rename(folder / "topology.yaml")
+            scenario.rename(folder / "scenario.yaml")
+            assert S.build(folder, tmp_path / "out.plan", seed, ack="matched")     # it refuses what it cannot simulate
+            assert {x["cc_algo"] for x in p.topology["publishers"].values()} == {"bbr3"}
+            assert limits(p) != limits(plans[p.info["scenario"], seed]) and p.name.split("-")[1] == "sim"
+            links = behind(p)
+            for x, mbps in limits(p).items():
+                if p.info["scenario"] != "E9":
+                    assert (background(p, x) + video(p, links[x])) / mbps <= 0.66

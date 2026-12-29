@@ -7,6 +7,11 @@
 times are all drawn again, so E1-r1 and E1-r2 are different scenarios and not repetitions. Every fourth draw is for validation (settings of
 the model, alarm threshold), the others are for training. The 26 + 6 scenarios of the campaign are the test: no rate of a link is taken from them.
 
+In the simulator (user, 29 December 2026), without detector and grouping results:
+    .venv/bin/python experiments/run.py start training-sim --repeat 4 --parallel 8 --truth-only --background     # 36 runs
+It has no TCP, one controller per run (BBR here), no fq_codel, no RED on a link whose rate changes, and no change of delay, jitter or loss.
+So nine of the kinds are possible, SIMULATED, with UDP alone as background. Other draws than those of the testbed.
+
     pub - r0 ==1 to 4 links==> clients        or, in some runs,        pub - r0 ==core==> 2 to 4 links ==> clients
 """
 from __future__ import annotations
@@ -29,6 +34,7 @@ KINDS = {                                                # name -> its queues; d
     "E6-borderline-load": SHARED, "E7-rate-drop": ("pfifo", "codel", "fq_codel", "pie"), "E8-rate-wanders": ("pfifo", "codel", "fq_codel", "pie"),
     "E9-viewers-arrive": ANY, "E10-aqm-under-tcp": ("codel", "pie", "red"),
     "E11-high-load": ANY, "E12-video-alone": ANY, "E13-delay-step": ANY, "E14-loss-or-jitter": ANY, "E15-harmless-rate-steps": ANY}
+SIMULATED = ("E1", "E2", "E6", "E7", "E8", "E9", "E11", "E12", "E15")
 CALM_KINDS = ("E11", "E12", "E13", "E14", "E15")         # no web transfers in their background: these congest a link for a moment
 TESTED = sorted({*MBPS.values(), 100, 400})              # rates of the links in the test scenarios; 100 and 400: S2, S6
 
@@ -36,8 +42,8 @@ TESTED = sorted({*MBPS.values(), 100, 400})              # rates of the links in
 class Drawn(Net):
     """A Net whose links each have their own calm background"""
 
-    def __init__(self, name: str, seed: int):
-        super().__init__(name, seed, slots={"none": (0, 0)}, duration=DURATION)
+    def __init__(self, name: str, seed: int, simulated: bool = False):
+        super().__init__(name.replace("-", "-sim-", 1) if simulated else name, seed, () if simulated else None, {"none": (0, 0)}, DURATION)
         self.slots, self.background = {}, {}
 
     def calm(self, link: str) -> float:
@@ -46,6 +52,10 @@ class Drawn(Net):
     def mixed(self, link: str, web: bool = True) -> None:
         if self.background[link] > 0:
             super().mixed(link, web)
+
+    def udp(self, at: float, kind: str, link: str, name: str, mbps: float, seconds: float) -> None:
+        if kind != "bg" or mbps > 0:                     # E12 has no background
+            super().udp(at, kind, link, name, mbps, seconds)
 
 
 def between(rng: random.Random, low: float, high: float) -> float:
@@ -66,18 +76,25 @@ def windows(rng: random.Random, count: tuple[int, int], seconds: tuple[float, fl
         n -= 1
 
 
-def rate_of(mbps: float, most: float = MAX_MBPS) -> float:
-    """Inside the limits, and not a rate of the test scenarios"""
+def rate_of(mbps: float, most: float = MAX_MBPS, step: float = -0.7) -> float:
+    """Inside the limits, and not a rate of the test scenarios. step: up for the simulator, because down raises the load of a small link.
+    The testbed has recordings with down, so it stays"""
     mbps = min(most, max(MIN_MBPS, mbps))
     while any(abs(mbps - x) < 1 for x in TESTED):
-        mbps -= 0.7
+        mbps += step if mbps + step <= most else -0.7
     return round(max(mbps, MIN_MBPS), 2)
 
 
-def draw(name: str, seed: int) -> tuple[Drawn, random.Random, float]:
+def queues(name: str, simulated: bool) -> list[str]:
+    """In the order in which the draws take them"""
+    no = ("fq_codel", *(("red",) if name.startswith("E15") else ())) if simulated else ()
+    return random.Random(f"queues-{name}").sample(some := [q for q in KINDS[name] if q not in no], len(some))
+
+
+def draw(name: str, seed: int, simulated: bool = False) -> tuple[Drawn, random.Random, float]:
     """(the network without its events, the random numbers, the calm load)"""
-    kind, rng, net = name.split("-")[0], random.Random(f"training-{name}-{seed}"), Drawn(name, seed)
-    aqm = random.Random(f"queues-{name}").sample(KINDS[name], len(KINDS[name]))[(seed - 1) % len(KINDS[name])]
+    kind, rng, net = name.split("-")[0], random.Random(f"training-{'sim-' if simulated else ''}{name}-{seed}"), Drawn(name, seed, simulated)
+    aqm = (order := queues(name, simulated))[(seed - 1) % len(order)]
     n = rng.randint(12, 16) if kind == "E9" else rng.randint(8, 16)
     k = rng.randint(1, 2 if kind == "E9" else 4)
     sizes = [2 if kind != "E9" else 5] * k               # every link has some clients, the others go anywhere
@@ -91,6 +108,8 @@ def draw(name: str, seed: int) -> tuple[Drawn, random.Random, float]:
             c = f"{x}-c{j + 1}"
             net.top[c] = rng.choices((SCREEN if j < 2 else TOP, TOP, MIDDLE), (1, 4, 5))[0]
             net.delay[c], net.cc[c], net.router[c] = rng.randint(5, 100), rng.choices((BBR, CUBIC, COPA), (2, 1, 1))[0], x
+            if simulated:
+                net.cc[c] = BBR
             if spread:
                 net.phase[c] = rng.randrange(1000)
     if kind == "E14":                                    # half of the clients, at least one; never CUBIC with loss or Copa with jitter
@@ -103,7 +122,7 @@ def draw(name: str, seed: int) -> tuple[Drawn, random.Random, float]:
             else:
                 net.access[c] = {"loss_pct": round(between(rng, 0.1, 0.5), 2)}
     who = {x: [c for c in net.top if net.router[c] == x] for x in links}
-    rates, calm = {}, {}
+    rates, calm, step = {}, {}, 0.7 if simulated else -0.7
     for x in links:
         video, best = wire(net.top[c] for c in who[x]), max(wire([net.top[c]]) for c in who[x])
         if kind == "E9":                                 # with everybody there at top quality the link is too small
@@ -114,10 +133,10 @@ def draw(name: str, seed: int) -> tuple[Drawn, random.Random, float]:
         else:                                            # the video of a link has 15 % of it or more, but some of the calm load is left for others
             share = None
             mbps = max(video / rng.uniform(0.15, load - 0.1), best / (0.8 * (1 - load + 0.1)))
-        rates[x] = rate_of(mbps)
+        rates[x] = rate_of(mbps, step=step)
         calm[x] = share * rates[x] if share is not None else load * rates[x] - video
     if nested:
-        rates["core"] = rate_of(sum(rates.values()), MAX_CORE)
+        rates["core"] = rate_of(sum(rates.values()), MAX_CORE, step)
         everybody = [c for x in links for c in who[x]]
         calm["core"] = 0.0 if kind == "E12" else max(0.0, load * rates["core"] - wire(net.top[c] for c in everybody))
         net.link("core", "r0", everybody, rates["core"], aqm)
@@ -251,11 +270,13 @@ def without_congestion(net: Drawn, rng: random.Random, kind: str, load: float) -
         net.should("calm", "no congestion", 15, DURATION - 1, ())
 
 
-def plans(seed: int) -> list[Plan]:
+def plans(seed: int, simulator: bool = False) -> list[Plan]:
     out = []
     for name in KINDS:
         kind = name.split("-")[0]
-        net, rng, load = draw(name, seed)
+        if simulator and kind not in SIMULATED:
+            continue
+        net, rng, load = draw(name, seed, simulator)
         if kind in CALM_KINDS:
             without_congestion(net, rng, kind, load)
         elif kind == "E9":
@@ -263,5 +284,5 @@ def plans(seed: int) -> list[Plan]:
         else:
             congested(net, rng, kind)
         role = "validation" if seed % VALIDATION_EVERY == 0 else "training"
-        out.append(net.plan({"scenario": kind, "role": role}, "steady" if kind in CALM_KINDS else "mixed"))
+        out.append(net.plan({"scenario": kind, "role": role}, "udp" if simulator else "steady" if kind in CALM_KINDS else "mixed"))
     return out

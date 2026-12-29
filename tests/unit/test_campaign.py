@@ -200,3 +200,87 @@ def test_only_picks_runs_and_refuses_typos():
 def test_the_short_name_of_a_scenario_means_that_one():
     assert [p.name for p in runner.select("emulation", 1, 1, "S1,N4")] == ["S1-evening-peering-peak-r1", "N4-planned-overload-pfifo-r1"]
     assert len(runner.select("emulation", 1, 1, "busy-region")) == 8
+
+
+@pytest.fixture
+def simulated(pretend, monkeypatch):
+    """Simulations that only pretend; `most` is how many were on at once"""
+    import threading
+    import time
+    lock, state = threading.Lock(), SimpleNamespace(on=0, most=0, wait=0.05)
+
+    def simulate_once(folder, name, topology, scenario, seed, options, children):
+        with lock:
+            state.on += 1
+            state.most = max(state.most, state.on)
+        child = threading.Event()
+        child.terminate = child.set
+        children.add(child)
+        ended = child.wait(state.wait)
+        children.discard(child)
+        with lock:
+            state.on -= 1
+            return not ended and Q.run_once(folder, name, topology, scenario)
+    monkeypatch.setattr(Q, "simulate_once", simulate_once)
+    state.time = time
+    return state
+
+
+def sims(names):
+    from dataclasses import replace
+    return [replace(plan(x), simulator=(), info={"seed": 1}) for x in names]
+
+
+def test_simulations_run_two_at_a_time(tmp_path, pretend, simulated):
+    assert Q.Campaign(tmp_path / "c", sims("uvwxyz"), parallel=2).run() == 0
+    s = Q.read_status(tmp_path / "c")
+    assert simulated.most == 2 and sorted(pretend.calls) == list("uvwxyz")
+    assert (s["state"], s["done"], s["failed"], s["current"]) == ("finished", 6, {}, "")
+    assert "x: sound" in (tmp_path / "c" / "campaign.log").read_text()
+    assert Q.Campaign(tmp_path / "c", sims("uvwxyz"), parallel=2).run() == 0 and len(pretend.calls) == 6
+
+
+def test_the_testbed_never_makes_two_runs_at_once(tmp_path, pretend):
+    with pytest.raises(Q.CampaignError, match="one run at a time"):
+        Q.Campaign(tmp_path / "c", [*sims("x"), plan("y")], parallel=2)
+    assert runner.main(["start", "pilot", "--parallel", "2", "--campaign", str(tmp_path / "d")]) == 2 and not (tmp_path / "d").exists()
+
+
+def test_a_stop_and_bad_runs_with_two_at_a_time(tmp_path, pretend, simulated):
+    folder = tmp_path / "c"
+    pretend.script = [lambda: (folder / "STOP").touch()]
+    assert Q.Campaign(folder, sims("wxyz"), parallel=2).run() == 3
+    assert Q.read_status(folder)["done"] == 2 and Q.read_status(folder)["current"] == ""           # those that were on are kept
+    pretend.script = ["bad"] * 20
+    assert Q.Campaign(tmp_path / "d", sims("uvwxyz"), parallel=2).run() == 6
+    pretend.script = []
+    assert Q.Campaign(tmp_path / "e", sims("uvwxyz"), parallel=2).run(max_runs=3) == 3 and Q.read_status(tmp_path / "e")["done"] == 3
+
+
+def test_ctrl_c_ends_both_simulations_and_starts_none_again(tmp_path, pretend, simulated, monkeypatch):
+    simulated.wait, begun = 20, simulated.time.monotonic()
+
+    def ctrl_c(*args, **more):
+        while simulated.on < 2:
+            simulated.time.sleep(0.01)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(Q, "wait", ctrl_c)
+    assert Q.Campaign(tmp_path / "c", sims("wxyz"), parallel=2).run() == 3
+    assert simulated.time.monotonic() - begun < 10 and simulated.on == 0 and pretend.calls == []
+    assert Q.read_status(tmp_path / "c")["state"] == "stopped" and Q.running() == ""
+
+
+@pytest.mark.parametrize("more, module", [([], ["evaluation.campaign"]), (["--no-evaluate"], None), (["--truth-only"], ["evaluation.truth.cause", "evaluation.truth.groups"]), (["--without", "rmcat"], ["evaluation.partial", "--without", "rmcat"])])
+def test_what_comes_after_the_recordings(tmp_path, pretend, simulated, monkeypatch, more, module):
+    called = []
+    monkeypatch.setattr(Q, "code_version", lambda: {"commit": ""})
+    monkeypatch.setattr(runner, "SIM_RUNS", tmp_path)
+    monkeypatch.setattr(runner, "select", lambda *a: sims("xy"))
+    monkeypatch.setattr(runner.subprocess, "run", lambda argv, **kw: called.append(argv[1:]) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr("evaluation.campaign.fitting_jobs", lambda runs, jobs, free: jobs)
+    folder = tmp_path / "c"
+    assert runner.main(["start", "simulation", "--parallel", "2", "--campaign", str(folder), *more]) == 0
+    if more == ["--truth-only"]:                         # both, for each of the two runs
+        assert sorted((c[3], Path(c[4]).name) for c in called if "-m" in c) == [(m, r) for m in module for r in ("x", "y")]
+    else:
+        assert [[x for x in c if x not in ("-m", str(folder))] for c in called if c[0] == "-m"] == ([module] if module else [])
