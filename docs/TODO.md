@@ -109,6 +109,7 @@ The rule stays as it is (`design/ground-truth.md`, section 6). It is a good esti
 - [ ] Copa: the user wants both settings tested (2026-12-26), mvfst's default and `copaUseRttStanding`. Suite `copa`: 4 runs of 80 s, with and without jitter, everything else the same. The user starts it; then choose one for the campaign (server option `copa_rtt_standing`)
 - [ ] Run the baselines on the new recordings
 - [ ] **SIM1 to SIM6, seeds 3 and 4, have only the ground truth** (user, 2026-12-29). No detector and no grouping method has run on them, so the results are those of seeds 1 and 2; say so in every report. All but RMCAT, about 3.6 h: `.venv/bin/python -m evaluation.partial .sim-runs/2026-12-27_simulation --without rmcat`. RMCAT afterwards, about 4.5 h: the same with `--fill`
+- [ ] **`.sim-runs/2026-12-27_simulation` (SIM1 to SIM6, 4 seeds, 179 GB) moves to `/mnt/sbddisk/quiclab-sim-runs/`** (user, 2026-12-30; the user moves it before the runs of `emulation-wayback` and `simulation-hard`). Its `evaluation` folder goes with it, there is no other copy. Commands with the old path, as the one above, need the new one afterwards
 - [ ] DC-SBD answers differently each time on the same recording: its clustering (`chinese_whispers.py`) draws without a fixed seed. SIM1, seed 2, several links, share of the right groups found: 0.33 and 0.27. Decide: a fixed seed, or the mean of several draws. A change makes every run be scored again
 - [ ] User runs the Hayes and FlowBot scenarios again: their sender limit went from 1 s to 500 ms
 
