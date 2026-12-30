@@ -142,3 +142,55 @@ def test_a_campaign_of_the_simulator(tmp_path, monkeypatch):
     data = E.evaluate(tmp_path / "c", 1, say=lambda x: None)
     assert [h["status"] for h in data["health"]] == ["sound"] and data["events"][0]["missing"] == data["events"][0]["unexpected"] == ""
     assert {"hayes", "flowmate", "dcw-oracle"} <= {r["method"] for r in data["grouping"]} and {r["size"] for r in data["grouping_sizes"]} == {"2-5"}
+
+
+WAY = {"delay_ms": 30, "jitter_ms": 8, "jitter_distribution": "truncnormal", "jitter_keep_order": True, "loss_pct": 5}
+
+
+def way_back(tmp: Path, name: str, reverse: dict, events=(), upload=0.0) -> tuple[Path, pd.DataFrame]:
+    """One client for 30 s behind r1, whose way back is `reverse`; upload: Mb/s of UDP from its home over a line of 5 Mb/s. Its ACKs"""
+    routers = {r: {"queue_metrics": {"enabled": True}} for r in ("r0", "r1")}
+    topo = {"publishers": {"p": {"cc_algo": "bbr3"}}, "subscribers": {"c": {"connects_to": "p", "rate_kbps": 2500}}, "routers": routers,
+            "links": [{"from": a, "to": b} for a, b in (("p", "r0"), ("r0", "r1"), ("r1", "c"), ("r1", "u"), ("r0", "i"))],
+            "traffic": {"senders": [{"id": "u"}], "receivers": [{"id": "i"}], "routes": {"up": {"path": ["u", "r1", "r0", "i"]}}}}
+    burst = [{"at_s": 10, "type": "bursts", "id": "b", "route": "up", "process": "poisson", "seed": 3,
+              "bursts": [{"start_s": 0, "duration_s": 10, "rate_mbps": upload}]}] if upload else []
+    scen = {"duration_s": 30, "events": [*events, *burst], "routers": {"r1": {"egress": {"r0": queue("pfifo", 5)}}},
+            "links": [{"from": "r0", "to": "r1", "reverse": {"bandwidth_mbps": 5}},
+                      {"from": "r1", "to": "c", "forward": {"delay_ms": 10}, "reverse": reverse}]}
+    plan, run = tmp / f"plan-{name}", tmp / name
+    plan.mkdir()
+    (plan / "topology.yaml").write_text(yaml.safe_dump(topo))
+    (plan / "scenario.yaml").write_text(yaml.safe_dump(scen))
+    done = subprocess.run([sys.executable, QUICLAB / "simulation/quic/qrun.py", plan, run, "--seed", "1", "--no-health"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    a = pd.read_csv(run / "publishers/p/c-acks.csv")
+    a["t"], a["back"] = a.mono_us / 1e6 - 1_000_002, (a.rtt_us - a.owd_us) / 1000        # the stream starts at 1,000,002 s of the simulator's clock
+    return run, a[a.t > 2]
+
+
+def test_each_direction_has_its_own_delay_and_a_changed_one(tmp_path):
+    step = [{"at_s": t, "type": "link", "from": "r1", "to": "c", "direction": "reverse", "delay_ms": ms} for t, ms in ((10, 90), (20, 30))]
+    run, a = way_back(tmp_path, "step", {"delay_ms": 30}, step)
+    assert abs(a.owd_us.median() / 1000 - 10) < 2                                    # the way there is untouched
+    calm, high = a[(a.t < 9.8) | (a.t > 20.2)].back.quantile(0.1), a[a.t.between(10.3, 19.8)].back.quantile(0.1)
+    assert abs(calm - 30) < 2 and abs(high - calm - 60) < 1
+
+
+def test_jitter_and_loss_of_the_way_back(tmp_path):
+    run, a = way_back(tmp_path, "radio", WAY)
+    n = pd.read_csv(run / "router-metrics/netem.csv").set_index("hop")
+    back, there = n.loc["c->r1"], n.loc["r1->c"]
+    assert there.lost == 0 and there.packets > 5000 and abs(back.lost / back.packets - 0.05) < 4 * (0.05 * 0.95 / back.packets) ** 0.5
+    plain = way_back(tmp_path, "plain", {"delay_ms": 30})[1]
+    assert abs(a.owd_us.median() - plain.owd_us.median()) < 1000
+    low = plain.back.quantile(0.05)
+    assert low - 24.5 < a.back.min() < low - 8 and a.back.std() > plain.back.std() + 2      # cut at three deviations
+    again = way_back(tmp_path, "radio-again", WAY)[0]
+    assert digest(run) == digest(again)
+
+
+def test_an_upload_fills_the_queue_of_the_way_back_only(tmp_path):
+    _, a = way_back(tmp_path, "upload", {"delay_ms": 10}, upload=5.5)
+    calm, full = a[a.t < 9.8], a[a.t.between(15, 19.8)]
+    assert full.back.median() - calm.back.median() > 100 and abs(full.owd_us.median() - calm.owd_us.median()) < 2000

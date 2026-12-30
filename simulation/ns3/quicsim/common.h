@@ -28,6 +28,7 @@ constexpr int64_t kStreamBbr = 1000;
 constexpr int64_t kStreamBbrRx = 50000;
 constexpr int64_t kStreamQueue = 100000;
 constexpr int64_t kStreamStack = 200000;
+constexpr int64_t kStreamNetem = 1000000;   // NetemChannel (router.h): + 4 x link + 2 x direction, loss then jitter
 
 // Simulator time 0 maps to these instants. The testbed's files hold monotonic
 // (mono_us, *_mono_ns) and wall-clock (t_us, *_unix_ns) times; the frozen readers

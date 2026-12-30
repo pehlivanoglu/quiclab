@@ -7,6 +7,7 @@
 #include "common.h"
 
 #include "ns3/internet-module.h"
+#include "ns3/point-to-point-module.h"
 #include "ns3/traffic-control-module.h"
 
 #include <sstream>
@@ -257,6 +258,60 @@ class EgressMonitor {
   std::string pendRow_;
   int64_t lastMain_{0}, startNs_{0}, endNs_{0};
   Csv main_, flows_, queue_, trace_;
+};
+
+// A link with what the testbed's netem does in each direction: its own delay, random loss, and jitter that keeps the packet
+// order (normal, cut at three deviations: `truncnormal` with jitter_keep_order). ns-3's channel has one delay for both ways and
+// nothing else. Only links whose plan line says netem=1 have it, so every other run stays as it was.
+class NetemChannel : public ns3::PointToPointChannel {
+ public:
+  struct Direction {
+    ns3::Time delay;
+    double jitterS{0};
+    double loss{0};           // probability
+    ns3::Time last;           // arrival of the last packet
+    uint64_t packets{0}, lost{0};
+    ns3::Ptr<ns3::UniformRandomVariable> uniform;
+    ns3::Ptr<ns3::NormalRandomVariable> normal;
+  };
+
+  static ns3::TypeId GetTypeId() {
+    static ns3::TypeId tid = ns3::TypeId("quicsim::NetemChannel").SetParent<ns3::PointToPointChannel>().AddConstructor<NetemChannel>();
+    return tid;
+  }
+
+  void setStreams(int64_t first) {
+    for (auto& d : dir) {
+      d.uniform = ns3::CreateObject<ns3::UniformRandomVariable>();
+      d.uniform->SetStream(first++);
+      d.normal = ns3::CreateObject<ns3::NormalRandomVariable>();
+      d.normal->SetStream(first++);
+    }
+  }
+
+  bool TransmitStart(ns3::Ptr<const ns3::Packet> p, ns3::Ptr<ns3::PointToPointNetDevice> src, ns3::Time txTime) override {
+    using namespace ns3;
+    const uint32_t i = src == GetSource(0) ? 0 : 1;
+    auto& d = dir[i];
+    ++d.packets;
+    if (d.loss > 0 && d.uniform->GetValue() < d.loss) {
+      ++d.lost;
+      return true;            // it left the sender, as after netem
+    }
+    Time at = Simulator::Now() + txTime + d.delay;
+    if (d.jitterS > 0) {
+      double x;
+      do x = d.normal->GetValue(); while (std::abs(x) > 3);
+      at += Seconds(x * d.jitterS);
+    }
+    at = std::max({at, d.last, Simulator::Now()});     // never before the packet ahead of it
+    d.last = at;
+    Simulator::ScheduleWithContext(GetDestination(i)->GetNode()->GetId(), at - Simulator::Now(), &PointToPointNetDevice::Receive,
+                                   GetDestination(i), p->Copy());
+    return true;
+  }
+
+  Direction dir[2];           // 0: from the plan line's a to b
 };
 
 }  // namespace quicsim

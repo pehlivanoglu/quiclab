@@ -44,6 +44,7 @@ uint64_t nextSeq() {
 }
 
 NS_OBJECT_ENSURE_REGISTERED(ResizablePfifo);
+NS_OBJECT_ENSURE_REGISTERED(NetemChannel);
 NS_OBJECT_ENSURE_REGISTERED(FlowTag);
 TypeId FlowTag::GetTypeId() {
   static TypeId tid = TypeId("quicsim::FlowTag").SetParent<Tag>().AddConstructor<FlowTag>();
@@ -61,6 +62,7 @@ struct Net {
   std::map<std::string, Ipv4Address> addr;                           // node -> its first interface address
   std::map<std::pair<std::string, std::string>, Ptr<NetDevice>> dev;  // (node, peer) -> node's device
   std::map<std::pair<std::string, std::string>, Ptr<QueueDisc>> qd;
+  std::map<std::pair<std::string, std::string>, std::pair<Ptr<NetemChannel>, int>> netem;   // only links with netem=1
 };
 
 std::string queueDiscType(const Record& e, TrafficControlHelper& tch) {
@@ -171,10 +173,8 @@ int main(int argc, char* argv[]) {
   for (const Record* l : ofType("link")) {
     const std::string a = l->str("a"), b = l->str("b");
     const double dab = l->num("delay_ab"), dba = l->num("delay_ba");
-    if (dab != dba) {
-      // FLAG: one point-to-point channel has one delay; asymmetric links are not modelled yet.
-      throw std::runtime_error("asymmetric delay on " + a + "-" + b + " not supported");
-    }
+    const bool netem = l->i64("netem", 0) != 0;
+    if (dab != dba && !netem) throw std::runtime_error("different delays on " + a + "-" + b + " need netem=1");
     PointToPointHelper p2p;
     p2p.SetChannelAttribute("Delay", TimeValue(Seconds(dab)));
     // FLAG: one packet of device queue so the queue lives in the queue disc (as the
@@ -183,6 +183,15 @@ int main(int argc, char* argv[]) {
     NetDeviceContainer d = p2p.Install(net.nodes.at(a), net.nodes.at(b));
     DynamicCast<PointToPointNetDevice>(d.Get(0))->SetDataRate(DataRate(uint64_t(l->num("rate_ab"))));
     DynamicCast<PointToPointNetDevice>(d.Get(1))->SetDataRate(DataRate(uint64_t(l->num("rate_ba"))));
+    if (netem) {   // another channel under the same two devices
+      auto ch = CreateObject<NetemChannel>();
+      ch->setStreams(kStreamNetem + 4 * int64_t(subnet));
+      ch->dir[0] = {Seconds(dab), l->num("jitter_ab", 0), l->num("loss_ab", 0), Time(0), 0, 0, ch->dir[0].uniform, ch->dir[0].normal};
+      ch->dir[1] = {Seconds(dba), l->num("jitter_ba", 0), l->num("loss_ba", 0), Time(0), 0, 0, ch->dir[1].uniform, ch->dir[1].normal};
+      for (uint32_t k : {0u, 1u}) DynamicCast<PointToPointNetDevice>(d.Get(k))->Attach(ch);
+      net.netem[{a, b}] = {ch, 0};
+      net.netem[{b, a}] = {ch, 1};
+    }
     net.dev[{a, b}] = d.Get(0);
     net.dev[{b, a}] = d.Get(1);
     for (int side = 0; side < 2; ++side) {
@@ -341,6 +350,16 @@ int main(int argc, char* argv[]) {
 
   // ── link capacity changes ───────────────────────────────────────────────
   for (const Record* e : ofType("linkevent")) {
+    if (e->has("delay_s") || e->has("jitter_s") || e->has("loss")) {
+      auto [ch, i] = net.netem.at({e->str("a"), e->str("b")});
+      Simulator::Schedule(clk.epoch + Seconds(e->num("t_s")), [ch = ch, i = i, e]() {
+        auto& d = ch->dir[i];
+        if (e->has("delay_s")) d.delay = Seconds(e->num("delay_s"));
+        d.jitterS = e->num("jitter_s", d.jitterS);
+        d.loss = e->num("loss", d.loss);
+      });
+    }
+    if (!e->has("rate_bps")) continue;
     auto d = DynamicCast<PointToPointNetDevice>(net.dev.at({e->str("a"), e->str("b")}));
     const DataRate r(uint64_t(e->num("rate_bps")));
     Ptr<ResizablePfifo> q;   // the queue whose limit changes with the rate
@@ -357,6 +376,14 @@ int main(int argc, char* argv[]) {
   Simulator::Stop(end + MilliSeconds(1));
   Simulator::Run();
   for (auto& m : monitors) m->finish();
+  if (!net.netem.empty()) {
+    std::filesystem::create_directories(out + "/router-metrics");
+    Csv n(out + "/router-metrics/netem.csv", "hop,packets,lost");
+    for (auto& [hop, c] : net.netem) {
+      const auto& d = c.first->dir[c.second];
+      n << hop.first << "->" << hop.second << ',' << d.packets << ',' << d.lost << '\n';
+    }
+  }
   if (run.i64("all_totals", 0) != 0) {   // every queue disc (light health check item 7: drops outside the bottlenecks)
     std::filesystem::create_directories(out + "/router-metrics");
     Csv all(out + "/router-metrics/queue-totals-all.csv", "hop,aqm,n_received,n_sent,n_dropped,dropped_after_dequeue");

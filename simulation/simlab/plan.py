@@ -13,9 +13,9 @@ simulation runs the same plan and operating point. Writes:
     <sim run>/events.csv         the testbed's event log rows, applied exactly at at_s
     <sim run>/grouping/{windows,plan}.json, v3-plan.json, v3-stimuli.csv   plan artifacts, copied
 
-Anything the simulation does not model raises (no silent approximation): jitter, loss,
-asymmetric delays, fq_codel / cake / dualpi2, TCP background, salvos, asv, pauses,
-forced paths, AQM changes, delay changes.
+Anything the simulation does not model raises (no silent approximation): fq_codel / cake /
+dualpi2, TCP background, salvos, asv, pauses, forced paths, AQM changes, jitter that is not
+truncnormal in packet order. Delay, jitter and loss: each direction its own, also changed in a run.
 """
 
 from __future__ import annotations
@@ -181,6 +181,15 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
         if e.type == "link" and e.bandwidth_mbps is not None:
             hop = (e.from_, e.to) if e.direction == "forward" else (e.to, e.from_)
             changes.setdefault(hop, []).append((e.at_s, int(e.bandwidth_mbps * 1e6)))
+    noisy = {frozenset((e.from_, e.to)) for e in scen.events if e.type == "link" and (e.delay_ms, e.jitter_ms, e.loss_pct) != (None,) * 3}
+
+    def netem(a: str, b: str, fwd, rev) -> dict:
+        """Of a link line, only where the simulator's plain link is not enough: each way its own delay, jitter and loss"""
+        if (fwd.delay_ms or 0) == (rev.delay_ms or 0) and not any(s.jitter_ms or s.loss_pct for s in (fwd, rev)) and frozenset((a, b)) not in noisy:
+            return {}
+        return {"netem": 1, **{f"{k}_{way}": v for way, s in (("ab", fwd), ("ba", rev))
+                               for k, v in (("jitter", _secs(s.jitter_ms)), ("loss", f"{(s.loss_pct or 0) / 100:g}"))}}
+
     limit_at: dict[tuple[tuple[str, str], int], int] = {}   # (hop, bit/s) -> pfifo limit at that rate
 
     # links and every egress queue (shaping.py chain: htb -> netem -> AQM)
@@ -190,12 +199,12 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
     for edge, link in zip(edges, topo.links):
         fwd, rev = scen.initial_link(link.from_, link.to)
         for spec in (fwd, rev):
-            if spec.jitter_ms is not None or spec.loss_pct is not None:
-                raise Unsupported(f"jitter / loss on {link.from_}-{link.to}")
+            if spec.jitter_ms and not (spec.jitter_distribution == "truncnormal" and spec.jitter_keep_order):
+                raise Unsupported(f"jitter on {link.from_}-{link.to} other than truncnormal with jitter_keep_order")
         rate = lambda s: int(s.bandwidth_mbps * 1e6) if s.bandwidth_mbps is not None else UNSHAPED_BPS  # noqa: E731
         fast = lambda a, b, s: FAST_BPS if fast_links and s.bandwidth_mbps is None else rate(s)  # noqa: E731
         lines.append("link " + kv(a=edge.a, b=edge.b, rate_ab=fast(edge.a, edge.b, fwd), rate_ba=fast(edge.b, edge.a, rev),
-                                  delay_ab=_secs(fwd.delay_ms), delay_ba=_secs(rev.delay_ms)))
+                                  delay_ab=_secs(fwd.delay_ms), delay_ba=_secs(rev.delay_ms), **netem(edge.a, edge.b, fwd, rev)))
         for nid, peer, iface, spec in ((edge.a, edge.b, edge.a_iface, fwd), (edge.b, edge.a, edge.b_iface, rev)):
             iface_hop[iface] = (nid, peer)
             spec_of[(nid, peer)] = spec
@@ -234,6 +243,9 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
                for iface in mb.client_facing_router_interfaces(topo, rid)}
     traced = ({iface for lst in mb.gtq_trace_interfaces(topo, scen).values() for iface, _ in lst}
               if router_trace.enabled(topo) else set())
+    steps = {(e.from_, e.to) if e.direction == "forward" else (e.to, e.from_) for e in scen.events if e.type == "link" and e.delay_ms is not None}
+    if bad := steps & {iface_hop[i] for i in traced}:    # the simulator's queue trace takes the delay behind the queue as fixed
+        raise Unsupported(f"changing delay on the traced queue {bad}")
     pkt_clients = None   # None: every client per the global flag (trace "full", the testbed's behaviour)
     if trace != "full":
         v3plan = json.loads((tb_run / "v3-plan.json").read_text())
@@ -314,11 +326,16 @@ def build(tb_run: Path, out: Path, seed: int, ack: str = "spec", trace: str = "f
         if e.type in ("bg", "bursts", "ppbp", "join", "leave"):
             continue
         if e.type == "link":
-            if any(getattr(e, k, None) is not None for k in ("delay_ms", "jitter_ms", "loss_pct")):
-                raise Unsupported(f"link event at {e.at_s} changes delay / jitter / loss")
             a, b = (e.from_, e.to) if e.direction == "forward" else (e.to, e.from_)
-            lines.append("linkevent " + kv(t_s=f"{e.at_s:g}", a=a, b=b, rate_bps=int(e.bandwidth_mbps * 1e6),
-                                           **({"limit_p": limit_at[k]} if (k := ((a, b), int(e.bandwidth_mbps * 1e6))) in limit_at else {})))
+            if e.jitter_ms and not (spec_of[a, b].jitter_distribution == "truncnormal" and spec_of[a, b].jitter_keep_order):
+                raise Unsupported(f"link event at {e.at_s}: jitter other than truncnormal with jitter_keep_order")
+            more = {}
+            if e.bandwidth_mbps is not None:
+                bps = int(e.bandwidth_mbps * 1e6)
+                more = {"rate_bps": bps, **({"limit_p": limit_at[(a, b), bps]} if ((a, b), bps) in limit_at else {})}
+            more |= {k: v for k, x, v in (("delay_s", e.delay_ms, _secs(e.delay_ms)), ("jitter_s", e.jitter_ms, _secs(e.jitter_ms)),
+                                          ("loss", e.loss_pct, f"{(e.loss_pct or 0) / 100:g}")) if x is not None}
+            lines.append("linkevent " + kv(t_s=f"{e.at_s:g}", a=a, b=b, **more))
             continue
         raise Unsupported(f"scenario event type {e.type} at {e.at_s}")
     return lines
@@ -338,7 +355,8 @@ def planned_event_rows(plan_dir: Path) -> list[dict]:
                   "bursts": lambda e: f"bursts={len(e.bursts)} process={e.process}",
                   "ppbp": lambda e: (f"mean_mbps={e.mean_mbps:g} burst_mbps={e.burst_mbps:g} "
                                      f"mean_burst_s={e.mean_burst_s:g} hurst={e.hurst:g} seed={e.seed}"),
-                  "link": lambda e: f"bandwidth_mbps={e.bandwidth_mbps:g}", "join": lambda e: "", "leave": lambda e: "",
+                  "link": lambda e: " ".join(f"{k}={v:g}" for k in ("bandwidth_mbps", "delay_ms", "jitter_ms", "loss_pct")
+                                             if (v := getattr(e, k)) is not None), "join": lambda e: "", "leave": lambda e: "",
                   }.get(e.type)
         if detail is None:
             raise Unsupported(f"no events.csv row model for planned event type {e.type}")

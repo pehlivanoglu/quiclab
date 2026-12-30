@@ -86,3 +86,29 @@ def test_the_controller_follows_the_plan(tmp_path):
     assert qrun.plan_cc(write(tmp_path, q, cc="bbr")) == "bbr1"
     with pytest.raises(SystemExit):
         qrun.plan_cc(write(tmp_path, q, cc="bbr2"))
+
+
+def test_each_direction_has_its_own_delay_jitter_and_loss(tmp_path):
+    folder = write(tmp_path, {"aqm": "pfifo", "queue_limit_packets": 150})
+    topo, scen = (yaml.safe_load((folder / f).read_text()) for f in ("topology.yaml", "scenario.yaml"))
+    topo["routers"]["r"] = {"queue_metrics": {"enabled": True}}
+    (folder / "topology.yaml").write_text(yaml.safe_dump(topo))
+    way = {"delay_ms": 20, "jitter_ms": 5, "loss_pct": 1}
+    scen["links"][0]["reverse"] = way | {"jitter_distribution": "truncnormal", "jitter_keep_order": True}
+    scen["events"] = [{"at_s": 5, "type": "link", "from": "r", "to": "c", "direction": "reverse", "delay_ms": 60}]
+    (folder / "scenario.yaml").write_text(yaml.safe_dump(scen))
+    line = next(x for x in records(folder, "link") if x["b"] == "c")
+    assert (line["netem"], line["delay_ab"], line["delay_ba"], line["jitter_ab"], line["jitter_ba"], line["loss_ab"], line["loss_ba"]) == (
+        "1", "0.0", "0.02", "0.0", "0.005", "0", "0.01")
+    assert records(folder, "linkevent") == [{"t_s": "5", "a": "c", "b": "r", "delay_s": "0.06"}]
+    assert "netem" not in next(x for x in records(folder, "link") if x["b"] == "r")
+    scen["links"][0]["forward"] = {"bandwidth_mbps": 12, "delay_ms": 10}
+    scen["events"][0] |= {"direction": "forward"}
+    (folder / "scenario.yaml").write_text(yaml.safe_dump(scen))
+    with pytest.raises(P.Unsupported):
+        P.build(folder, folder, 1, "matched")
+    scen["events"] = []
+    scen["links"][0] = {"from": "r", "to": "c", "forward": {"bandwidth_mbps": 12}, "reverse": {"delay_ms": 20, "jitter_ms": 5}}
+    (folder / "scenario.yaml").write_text(yaml.safe_dump(scen))
+    with pytest.raises(P.Unsupported):                      # jitter that changes the order
+        P.build(folder, folder, 1, "matched")

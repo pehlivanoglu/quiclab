@@ -50,7 +50,9 @@ Differences from the testbed that can change a result:
 - The HTB burst is not modelled. Switches are IP nodes. Delay is added after the queue, not before it.
 - ns-3's PIE and CoDel, not Linux's.
 
-Not supported (`plan.py` refuses): jitter, loss, asymmetric or changing delay, fq_codel, cake, dualpi2, AQM changes, ECN, TCP background, forced paths, several publishers. `evaluation/baselines/papersim` adds the last two and TCP bursts for the paper baselines.
+Since 30 December 2026 a link can have its own delay, random loss and jitter in each direction, also changed during a run (`NetemChannel` in `router.h`; ns-3 itself is not patched). Jitter: normal, cut at three deviations, order kept. Only links that need it use it; all other runs give the same files as before. Packets and losses of these links: `router-metrics/netem.csv`.
+
+Not supported (`plan.py` refuses): other kinds of jitter, fq_codel, cake, dualpi2, AQM changes, ECN, TCP background, forced paths, several publishers. `evaluation/baselines/papersim` adds the last two and TCP bursts for the paper baselines.
 
 ## Patch to ns-3
 
