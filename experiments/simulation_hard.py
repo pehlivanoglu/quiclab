@@ -6,14 +6,12 @@ The user starts them.
 
 In SIM1 to SIM6 every event is the same sudden overload and the time between is smooth: a plain limit on the delay finds everything. Here six
 kinds of event are dealt out over the links, and in clear time short bursts stand for the web transfers, which the simulator does not have.
-SIM1w is the same plan as N4w of the testbed (experiments/wayback.py). SIM2w is SIM2h with a bad way back, and nothing else.
+SIM2w is SIM2h with a bad way back, and nothing else.
 """
 from __future__ import annotations
 
-import copy
 import math
 import random
-from dataclasses import replace
 
 from experiments import parts as P, simulation as S, wayback as W
 from experiments.parts import FAR_MS, MIDDLE, NEAR_MS, TOP
@@ -152,15 +150,6 @@ def made(net: Net, scenario: str, way=None) -> Plan:
     return p
 
 
-def bridge(seed: int) -> Plan:
-    """SIM1w: N4w in the simulator. The drawn times come from the testbed's plan, so that both are the same"""
-    p = S.bridge(seed, testbed=True)
-    q = copy.deepcopy(p)
-    way = W.planned_overload(q, seed)
-    q.info["scenario"] = "SIM1w"
-    return replace(W.finish(q, "SIM1w-bridge", way), simulator=())
-
-
 def city(name: str, factor: int, duration: float, seed: int, way=None) -> Plan:
     net = Net(f"{name}-city-final-{100 * factor}", seed, duration)
     for region, leaves in S.CITY.items():
@@ -207,5 +196,5 @@ def coincidence_night(seed: int) -> Plan:
 
 
 def plans(seed: int) -> list[Plan]:
-    return [bridge(seed), city("SIM2h", 1, LONG_S, seed), city("SIM2w", 1, LONG_S, seed, bad_way_back), city("SIM3h", 3, LONG_S, seed, bad_way_back),
+    return [city("SIM2h", 1, LONG_S, seed), city("SIM2w", 1, LONG_S, seed, bad_way_back), city("SIM3h", 3, LONG_S, seed, bad_way_back),
             city("SIM4h", 10, SHORT_S, seed, bad_way_back), many_neighbourhoods(seed), coincidence_night(seed)]

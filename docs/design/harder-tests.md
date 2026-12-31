@@ -9,11 +9,11 @@ Plan and seed of a scenario of the campaign; only the way from the clients to th
 | Run | Way back |
 |---|---|
 | N1w quiet evening | l1 upload (20 Mb/s, queue of 250 ms), l2 delay steps of 40-80 ms, l3 jitter 8 ms, l4 loss 2 %. No congestion |
-| N4w planned overload | l1 upload of UDP, l2 delay steps, l3 jitter 5 ms, l4 loss 2 % |
 | Q1w busy region evening | upload in all four groups, 20 Mb/s, 250 ms |
 | S6w ordinary weekday | l1 upload behind CoDel, l2 jitter 3 ms, l3 loss 0.5 %, l4 clean |
 | S8w family and sports bar | upload at home and in the venue, 10 Mb/s, 250 ms |
-| S10w train commuters | venue and phones: jitter 8 ms and loss 1 % |
+
+N4w, S10w and SIM1w are removed (user, 31 December 2026): identical links overloaded together, or three phones that fall at the same instant to the same rate, are not realistic and say nothing about shared bottlenecks.
 
 An upload lasts 5-20 s: two CUBIC flows, or UDP at 105 % of the line. Uploads and delay steps come in turn during an event and in clear time. With jitter the way back is at least three deviations long, so these clients can have a longer RTT than their twins. The values are assumptions; only the 250 ms are near a published measurement (cable modem without queue management, arXiv 2107.13968).
 
@@ -21,7 +21,6 @@ An upload lasts 5-20 s: two CUBIC flows, or UDP at 105 % of the line. Uploads an
 
 | Run | Clients | Seconds | |
 |---|---|---|---|
-| SIM1w | 17 | 580 | N4w in the simulator: is the simulator right? |
 | SIM2h | 100 | 580 | six kinds of event, clean way back |
 | SIM2w | 100 | 580 | SIM2h with a bad way back for 6 of 10 leaves |
 | SIM3h | 300 | 580 | as SIM2w |

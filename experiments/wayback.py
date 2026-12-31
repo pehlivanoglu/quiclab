@@ -1,11 +1,11 @@
-"""Six scenarios of the emulation again, with a bad way back (docs/design/harder-tests.md). The user starts them. Test only.
+"""Four scenarios of the emulation again, with a bad way back (docs/design/harder-tests.md). The user starts them. Test only.
 
-    .venv/bin/python experiments/run.py plan emulation-wayback --repeat 2           # 12 runs
+    .venv/bin/python experiments/run.py plan emulation-wayback --repeat 2           # 8 runs
     .venv/bin/python experiments/run.py start emulation-wayback --repeat 2 --truth-only --background
 
 Plan and seed are those of the scenario it is made from; ONLY the way from the clients to the server differs. The recording without it is the
 twin with the same seed. All values are assumptions but the 250 ms, which a cable modem without queue management has under an upload.
-The simulator has the same: experiments/simulation_hard.py. There, and in N4, the uploads are UDP, because the simulator has no other TCP.
+The simulator has the same: experiments/simulation_hard.py. There the uploads are UDP, because the simulator has no other TCP.
 """
 from __future__ import annotations
 
@@ -107,21 +107,17 @@ def finish(p: Plan, name: str, way: dict[str, str]) -> Plan:
     return replace(p, name=name)
 
 
-def four_kinds(p: Plan, seed: int, jitter_ms: float, tcp: bool) -> dict[str, str]:
+def four_kinds(p: Plan, seed: int, jitter_ms: float) -> dict[str, str]:
     """Another way back for each of the four groups l1 to l4"""
     radio(p, behind(p, "l3"), jitter_ms=jitter_ms)
     radio(p, behind(p, "l4"), loss_pct=2)
     delay_steps(p, "l2", behind(p, "l2"), seed)
-    upload(p, "l1", seed, 20, tcp=tcp)
+    upload(p, "l1", seed, 20)
     return {"l1": "upload", "l2": "delay steps", "l3": f"jitter {jitter_ms} ms", "l4": "loss 2 %"}
 
 
 def quiet_evening(p: Plan, seed: int) -> dict[str, str]:
-    return four_kinds(p, seed, 8, tcp=True)
-
-
-def planned_overload(p: Plan, seed: int) -> dict[str, str]:
-    return four_kinds(p, seed, 5, tcp=False)
+    return four_kinds(p, seed, 8)
 
 
 def busy_region_evening(p: Plan, seed: int) -> dict[str, str]:
@@ -143,15 +139,7 @@ def family_and_sports_bar(p: Plan, seed: int) -> dict[str, str]:
     return dict.fromkeys(("home", "venue"), "upload")
 
 
-def train_commuters(p: Plan, seed: int) -> dict[str, str]:
-    groups = ("venue", *emulation.PHONES)
-    for x in groups:
-        radio(p, behind(p, x), jitter_ms=8, loss_pct=1)
-    return dict.fromkeys(groups, "jitter 8 ms, loss 1 %")
-
-
-CHANGES = {"N1": quiet_evening, "N4": planned_overload, "Q1": busy_region_evening, "S6": ordinary_weekday, "S8": family_and_sports_bar,
-           "S10": train_commuters}
+CHANGES = {"N1": quiet_evening, "Q1": busy_region_evening, "S6": ordinary_weekday, "S8": family_and_sports_bar}
 
 
 def plans(seed: int) -> list[Plan]:

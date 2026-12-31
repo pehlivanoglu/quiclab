@@ -47,7 +47,7 @@ def without_way_back(p):
 
 
 def test_only_the_way_back_differs(pairs):
-    assert len(pairs) == 6 * len(SEEDS)
+    assert len(pairs) == 4 * len(SEEDS)
     for p, twin, _ in pairs:
         top, scn = copy.deepcopy(twin.topology), copy.deepcopy(twin.scenario)
         for x in scn["links"]:
@@ -76,12 +76,6 @@ def test_values_are_legal_and_the_runner_accepts_them(pairs, hard):
             r = x.get("reverse", {})
             assert r.get("delay_ms", 99) > 3 * r.get("jitter_ms", 0)
     Q.check([p for p, _, s in pairs if s == 1]) if hasattr(Q, "check") else None
-
-
-def test_sim1w_is_n4w(pairs, hard):
-    n4 = next(p for p, _, s in pairs if s == 1 and p.info["scenario"] == "N4w")
-    sim = hard[1]["SIM1w"]
-    assert sim.topology == n4.topology and sim.scenario == n4.scenario and sim.simulator is not None and n4.simulator is None
 
 
 def test_sim2w_is_sim2h_with_a_bad_way_back(hard):
